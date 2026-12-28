@@ -126,6 +126,7 @@ export default defineSchema({
     exerciseId: v.id('exercises'),
     categoryKey: v.optional(v.string()),
     lastCompletedWeightKg: v.optional(v.number()),
+    lastCompletedReps: v.optional(v.number()),
     lastRIR: v.optional(v.number()),
     nextPlannedWeightKg: v.optional(v.number()),
     lastUpdatedAt: v.number(),

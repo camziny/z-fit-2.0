@@ -135,7 +135,6 @@ export default function WorkoutSetupScreen() {
     templateId && baseTemplate && (user || isAnonLoaded)
       ? {
           templateId: templateId as Id<'templates'>,
-          userId: undefined as any,
           anonKey: user ? undefined : (storedAnonKey || undefined),
         }
       : 'skip'

@@ -1,5 +1,6 @@
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
+import { ensureCurrentUser } from './lib/auth';
 
 export const getOrCreate = mutation({
   args: {
@@ -32,6 +33,34 @@ export const getOrCreate = mutation({
       imageUrl: args.imageUrl,
       createdAt: now,
     });
+  },
+});
+
+export const claimGuestData = mutation({
+  args: { anonKey: v.string() },
+  returns: v.object({ completedWorkouts: v.number() }),
+  handler: async (ctx, { anonKey }) => {
+    const user = await ensureCurrentUser(ctx);
+    const owner = { userId: user._id, anonKey: undefined };
+
+    const sessions = await ctx.db
+      .query('sessions')
+      .withIndex('by_anon_started', (q) => q.eq('anonKey', anonKey))
+      .collect();
+    const guestSessions = sessions.filter((session) => session.userId === undefined);
+    for (const session of guestSessions) {
+      await ctx.db.patch(session._id, owner);
+    }
+
+    const assessments = await ctx.db
+      .query('assessments')
+      .withIndex('by_anon_created', (q) => q.eq('anonKey', anonKey))
+      .collect();
+    for (const assessment of assessments) {
+      if (assessment.userId === undefined) await ctx.db.patch(assessment._id, owner);
+    }
+
+    return { completedWorkouts: guestSessions.filter((session) => session.status === 'completed').length };
   },
 });
 
