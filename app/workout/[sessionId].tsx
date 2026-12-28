@@ -236,7 +236,9 @@ export default function WorkoutSessionScreen() {
   useEffect(() => {
     if (!canLeaveWorkout || !pendingHomeNavigationRef.current) return;
     pendingHomeNavigationRef.current = false;
-    router.dismissTo("/(tabs)");
+    // Android crashes if the header, which changes when leaving is allowed, updates in the same frame as the screen's removal.
+    const frame = requestAnimationFrame(() => router.dismissTo("/(tabs)"));
+    return () => cancelAnimationFrame(frame);
   }, [canLeaveWorkout]);
 
   const endLiveActivity = useCallback(async () => {
