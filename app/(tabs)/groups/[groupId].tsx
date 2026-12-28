@@ -491,7 +491,7 @@ export default function GroupLeaderboardScreen() {
   return (
     <Box bg="$backgroundLight0" sx={{ _dark: { bg: '$backgroundDark0' } }} flex={1}>
       <Stack.Screen options={{ title: group?.name ?? 'Group' }} />
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <VStack space="xl" p={20} pb={140}>
           <HStack space="xl" px={4} borderBottomWidth={1} borderColor="$borderLight0" sx={{ _dark: { borderColor: '$borderDark0' } }}>
             {(['leaderboard', 'activity'] as GroupView[]).map((tab) => {

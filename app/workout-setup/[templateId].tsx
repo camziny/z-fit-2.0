@@ -666,7 +666,7 @@ export default function WorkoutSetupScreen() {
         sx={{ _dark: { bg: '$backgroundDark0' } }} 
         flex={1}
       >
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <VStack space="2xl" p={24} pb={120}>
             <VStack space="sm" pt={32}>
               <Text 
