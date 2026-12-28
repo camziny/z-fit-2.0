@@ -1,6 +1,7 @@
 import ActiveSessionResume from '@/components/ActiveSessionResume';
 import { AppToastProvider } from '@/components/AppToast';
 import AuthSync from '@/components/AuthSync';
+import { PreferencesProvider } from '@/components/PreferencesProvider';
 import WorkoutMutationSync from '@/components/WorkoutMutationSync';
 import WorkoutSummaryPrefetch from '@/components/WorkoutSummaryPrefetch';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
@@ -71,6 +72,14 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 }
 
 export default function RootLayout() {
+  return (
+    <PreferencesProvider>
+      <AppLayout />
+    </PreferencesProvider>
+  );
+}
+
+function AppLayout() {
   const { effectiveColorScheme, isLoaded } = useThemeMode();
   const [loaded] = useFonts({
     SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
@@ -79,6 +88,14 @@ export default function RootLayout() {
   if (!loaded || !isLoaded) {
     return null;
   }
+
+  const isDark = effectiveColorScheme === 'dark';
+  const headerOptions = {
+    headerShown: true,
+    headerBackButtonDisplayMode: 'minimal' as const,
+    headerStyle: { backgroundColor: isDark ? '#343A40' : '#F8F9FA' },
+    headerTintColor: isDark ? '#F8F9FA' : '#212529',
+  };
 
   return (
     <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>
@@ -92,16 +109,13 @@ export default function RootLayout() {
             <WorkoutMutationSync />
             <WorkoutSummaryPrefetch />
             <Stack>
-              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+              <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Home' }} />
               <Stack.Screen name="+not-found" />
               <Stack.Screen 
                 name="sign-in" 
                 options={{ 
-                  headerShown: true, 
+                  ...headerOptions,
                   title: 'Sign In',
-                  headerBackButtonDisplayMode: 'minimal',
-                  headerStyle: { backgroundColor: effectiveColorScheme === 'dark' ? '#343A40' : '#F8F9FA' },
-                  headerTintColor: effectiveColorScheme === 'dark' ? '#F8F9FA' : '#212529',
                 }} 
               />
               <Stack.Screen 
@@ -113,36 +127,27 @@ export default function RootLayout() {
                       ? `${bodyPartParam.charAt(0).toUpperCase()}${bodyPartParam.slice(1)} Workouts`
                       : 'Workouts';
                   return {
-                    headerShown: true,
+                    ...headerOptions,
                     title: bodyPartTitle,
                     headerBackTitle: 'Workouts',
-                    headerBackButtonDisplayMode: 'minimal',
-                    headerStyle: { backgroundColor: effectiveColorScheme === 'dark' ? '#343A40' : '#F8F9FA' },
-                    headerTintColor: effectiveColorScheme === 'dark' ? '#F8F9FA' : '#212529',
                   };
                 }}
               />
               <Stack.Screen 
                 name="workout-setup/[templateId]" 
                 options={{ 
-                  headerShown: true,
+                  ...headerOptions,
                   title: 'Setup',
                   headerBackTitle: '',
-                  headerBackButtonDisplayMode: 'minimal',
-                  headerStyle: { backgroundColor: effectiveColorScheme === 'dark' ? '#343A40' : '#F8F9FA' },
-                  headerTintColor: effectiveColorScheme === 'dark' ? '#F8F9FA' : '#212529',
                 }} 
               />
               <Stack.Screen 
                 name="workout/[sessionId]" 
                 options={{ 
-                  headerShown: true,
+                  ...headerOptions,
                   title: 'Active Workout',
                   headerBackTitle: '',
-                  headerBackButtonDisplayMode: 'minimal',
                   gestureEnabled: false,
-                  headerStyle: { backgroundColor: effectiveColorScheme === 'dark' ? '#343A40' : '#F8F9FA' },
-                  headerTintColor: effectiveColorScheme === 'dark' ? '#F8F9FA' : '#212529',
                 }} 
               />
             </Stack>
