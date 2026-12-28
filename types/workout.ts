@@ -2,6 +2,8 @@ export type WorkoutSet = {
   reps?: number;
   weight?: number;
   done?: boolean;
+  completedReps?: number;
+  completedWeight?: number;
 };
 
 export type WorkoutExercise = {

@@ -1,3 +1,4 @@
+import { findExercisesMissingRir } from '@/utils/workoutProgression';
 import { Box, HStack, Text, VStack } from '@gluestack-ui/themed';
 import * as Haptics from 'expo-haptics';
 import { TouchableOpacity } from 'react-native';
@@ -11,37 +12,39 @@ import Animated, {
 
 type Exercise = {
   exerciseName?: string;
-  sets: ({ weight?: number } & Record<string, any>)[];
+  sets: ({ weight?: number; done?: boolean } & Record<string, any>)[];
   rir?: number;
 };
 
 type Props = {
   isActive: boolean;
   workoutCompleteOpacity: SharedValue<number>;
-  workoutCompleteScale: SharedValue<number>;
   celebrationOpacity: SharedValue<number>;
   celebrationScale: SharedValue<number>;
   exercises: Exercise[];
   onRirSelect: (exerciseIndex: number, rir: number) => void;
   onFinishWorkout: () => void;
-  showRirCollection: boolean;
+  onBackToWorkout: () => void;
+  isPartial: boolean;
 };
 
 export default function WorkoutCompleteOverlay({
   isActive,
   workoutCompleteOpacity,
-  workoutCompleteScale,
   celebrationOpacity,
   celebrationScale,
   exercises,
   onRirSelect,
   onFinishWorkout,
-  showRirCollection,
+  onBackToWorkout,
+  isPartial,
 }: Props) {
+  const missingRirExercises = findExercisesMissingRir(exercises);
+  const currentRirExercise = missingRirExercises[0];
   const buttonScale = useSharedValue(1);
   const feedbackOpacity = useSharedValue(0);
   const overlayStyle = useAnimatedStyle(() => {
-    return { opacity: workoutCompleteOpacity.value, transform: [{ scale: workoutCompleteScale.value }] };
+    return { opacity: workoutCompleteOpacity.value };
   });
 
   const celebrationStyle = useAnimatedStyle(() => {
@@ -63,6 +66,9 @@ export default function WorkoutCompleteOverlay({
         },
         overlayStyle,
       ]}
+      accessibilityElementsHidden={!isActive}
+      accessibilityViewIsModal={isActive}
+      importantForAccessibility={isActive ? 'auto' : 'no-hide-descendants'}
     >
       <Box
         position="absolute"
@@ -107,7 +113,7 @@ export default function WorkoutCompleteOverlay({
                 size="2xl" 
                 textAlign="center"
               >
-                Workout Complete!
+                {isPartial ? 'Finish Workout?' : 'Workout Complete!'}
               </Text>
               <Text 
                 color="$textLight300" 
@@ -116,22 +122,12 @@ export default function WorkoutCompleteOverlay({
                 size="md" 
                 textAlign="center"
               >
-                {showRirCollection ? 'Quick question before we finish...' : 'Great job!'}
+                {currentRirExercise ? 'Quick question before we finish...' : 'Great job!'}
               </Text>
             </VStack>
           </VStack>
 
-          {showRirCollection && (() => {
-            const missingRirExercises = exercises
-              .map((ex, idx) => ({ ex, idx }))
-              .filter(({ ex }) => ex.sets.some(st => st.weight !== undefined))
-              .filter(({ ex }) => ex.rir === undefined);
-            
-            const currentRirExercise = missingRirExercises[0];
-            const remainingCount = missingRirExercises.length;
-            
-            if (!currentRirExercise) return null;
-
+          {currentRirExercise && (() => {
             const handleRirPress = async (rir: number) => {
               buttonScale.value = withSpring(0.9, { damping: 15, stiffness: 300 });
               feedbackOpacity.value = withTiming(1, { duration: 200 });
@@ -140,7 +136,7 @@ export default function WorkoutCompleteOverlay({
               setTimeout(() => {
                 buttonScale.value = withSpring(1, { damping: 15, stiffness: 300 });
                 feedbackOpacity.value = withTiming(0, { duration: 200 });
-                onRirSelect(currentRirExercise.idx, rir);
+                onRirSelect(currentRirExercise.index, rir);
               }, 300);
             };
             
@@ -154,7 +150,7 @@ export default function WorkoutCompleteOverlay({
                     size="md" 
                     textAlign="center"
                   >
-                    {currentRirExercise.ex.exerciseName}
+                    {currentRirExercise.exercise.exerciseName}
                   </Text>
                   <Text 
                     color="$textLight300" 
@@ -165,7 +161,7 @@ export default function WorkoutCompleteOverlay({
                   >
                     How many reps left in the tank?
                   </Text>
-                  {remainingCount > 1 && (
+                  {missingRirExercises.length > 1 && (
                     <Text 
                       color="$textLight400" 
                       sx={{ _dark: { color: '$textDark400' } }}
@@ -173,13 +169,18 @@ export default function WorkoutCompleteOverlay({
                       size="xs" 
                       textAlign="center"
                     >
-                      {remainingCount} questions remaining
+                      {missingRirExercises.length} questions remaining
                     </Text>
                   )}
                 </VStack>
                 <HStack space="sm" justifyContent="center">
                   {[0, 1, 2, 3, 4].map((v) => (
-                    <TouchableOpacity key={v} onPress={() => handleRirPress(v)}>
+                    <TouchableOpacity
+                      key={v}
+                      onPress={() => handleRirPress(v)}
+                      accessibilityRole="button"
+                      accessibilityLabel={v === 4 ? '4 or more reps left' : `${v} rep${v === 1 ? '' : 's'} left`}
+                    >
                       <Box
                         bg="$backgroundLight100"
                         borderColor="$borderLight200"
@@ -208,7 +209,7 @@ export default function WorkoutCompleteOverlay({
             );
           })()}
 
-          <TouchableOpacity onPress={onFinishWorkout}>
+          <TouchableOpacity onPress={onFinishWorkout} accessibilityRole="button">
             <Box
               bg="$primary0"
               sx={{ _dark: { bg: '$textDark0' } }}
@@ -228,17 +229,14 @@ export default function WorkoutCompleteOverlay({
                 textAlign="center"
                 lineHeight={20}
               >
-                {(() => {
-                  if (!showRirCollection) return 'Finish Workout';
-                  
-                  const missingRirExercises = exercises
-                    .filter(ex => ex.sets.some(st => st.weight !== undefined))
-                    .filter(ex => ex.rir === undefined);
-                  
-                  return missingRirExercises.length > 0 ? 'Skip & Finish' : 'Finish Workout';
-                })()}
+                {currentRirExercise ? 'Skip & Finish' : 'Finish Workout'}
               </Text>
             </Box>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onBackToWorkout} accessibilityRole="button" hitSlop={8}>
+            <Text size="sm" fontWeight="$medium" color="$textLight200" sx={{ _dark: { color: '$textDark200' } }}>
+              Back to Workout
+            </Text>
           </TouchableOpacity>
         </VStack>
       </Animated.View>

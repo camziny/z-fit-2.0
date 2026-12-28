@@ -1,6 +1,7 @@
-import { useColorScheme } from '@/hooks/useColorScheme';
+import { Colors } from '@/constants/Colors';
+import { useThemeMode } from '@/hooks/useThemeMode';
 import { Ionicons } from '@expo/vector-icons';
-import { Box, Button, HStack, Text, VStack } from '@gluestack-ui/themed';
+import { Box, Button, HStack, Pressable, Text, VStack } from '@gluestack-ui/themed';
 import { ScrollView, useWindowDimensions } from 'react-native';
 
 type Exercise = {
@@ -12,11 +13,12 @@ type Props = {
   visible: boolean;
   exercises: Exercise[];
   currentExerciseIndex: number;
+  onSelectExercise: (exerciseIndex: number) => void;
   onClose: () => void;
 };
 
-export default function WorkoutRoadmapModal({ visible, exercises, currentExerciseIndex, onClose }: Props) {
-  const colorScheme = useColorScheme();
+export default function WorkoutRoadmapModal({ visible, exercises, currentExerciseIndex, onSelectExercise, onClose }: Props) {
+  const { effectiveColorScheme } = useThemeMode();
   const { height } = useWindowDimensions();
   const listMaxHeight = Math.max(220, Math.min(520, Math.round(height * 0.55)));
   
@@ -33,6 +35,7 @@ export default function WorkoutRoadmapModal({ visible, exercises, currentExercis
       justifyContent="center"
       alignItems="center"
       p={24}
+      accessibilityViewIsModal
     >
       <Box
         bg="$cardLight"
@@ -77,60 +80,64 @@ export default function WorkoutRoadmapModal({ visible, exercises, currentExercis
                 const isActive = idx === currentExerciseIndex;
 
                 return (
-                  <Box
+                  <Pressable
                     key={idx}
-                    bg={isActive ? '$primary0' : '$backgroundLight0'}
-                    sx={isActive ? { _dark: { bg: '$textDark0' } } : { _dark: { bg: '$backgroundDark0', borderColor: '$borderDark0' } }}
-                    borderColor={isActive ? '$primary0' : '$borderLight0'}
-                    borderWidth={1}
-                    borderRadius={12}
-                    p={16}
+                    onPress={() => onSelectExercise(idx)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${ex.exerciseName || `Exercise ${idx + 1}`}, ${doneSets} of ${total} sets done`}
+                    accessibilityState={{ selected: isActive }}
                   >
-                    <HStack justifyContent="space-between" alignItems="center">
-                      <VStack space="xs">
-                        <HStack alignItems="center" space="xs">
-                          {(ex as any).groupId && (
-                            <Ionicons
-                              name="shuffle"
-                              size={16}
-                              color={isActive 
-                                ? (colorScheme === 'dark' ? '#FFFFFF' : '#000000')
-                                : (colorScheme === 'dark' ? '#FFFFFF' : '#000000')
-                              }
-                            />
-                          )}
+                    <Box
+                      bg={isActive ? '$primary0' : '$backgroundLight0'}
+                      sx={isActive ? { _dark: { bg: '$textDark0' } } : { _dark: { bg: '$backgroundDark0', borderColor: '$borderDark0' } }}
+                      borderColor={isActive ? '$primary0' : '$borderLight0'}
+                      borderWidth={1}
+                      borderRadius={12}
+                      p={16}
+                    >
+                      <HStack justifyContent="space-between" alignItems="center">
+                        <VStack space="xs">
+                          <HStack alignItems="center" space="xs">
+                            {(ex as any).groupId && (
+                              <Ionicons
+                                name="shuffle"
+                                size={16}
+                                color={Colors[effectiveColorScheme ?? 'light'][isActive ? 'background' : 'text']}
+                              />
+                            )}
+                            <Text
+                              size="sm"
+                              fontWeight="$semibold"
+                              color={isActive ? '$backgroundLight0' : '$textLight0'}
+                              sx={isActive ? { _dark: { color: '$backgroundDark0' } } : { _dark: { color: '$textDark0' } }}
+                            >
+                              {ex.exerciseName || `Exercise ${idx + 1}`}
+                            </Text>
+                          </HStack>
                           <Text
-                            size="sm"
-                            fontWeight="$semibold"
-                            color={isActive ? '$backgroundLight0' : '$textLight0'}
-                            sx={isActive ? { _dark: { color: '$backgroundDark0' } } : { _dark: { color: '$textDark0' } }}
+                            size="xs"
+                            color={isActive ? '$backgroundLight100' : '$textLight300'}
+                            sx={isActive ? { _dark: { color: '$backgroundDark100' } } : { _dark: { color: '$textDark300' } }}
                           >
-                            {ex.exerciseName || `Exercise ${idx + 1}`}
+                            {doneSets}/{total} sets
                           </Text>
-                        </HStack>
+                        </VStack>
                         <Text
-                          size="xs"
-                          color={isActive ? '$backgroundLight100' : '$textLight300'}
-                          sx={isActive ? { _dark: { color: '$backgroundDark100' } } : { _dark: { color: '$textDark300' } }}
+                          size="lg"
+                          fontWeight="$bold"
+                          color={isActive ? '$backgroundLight0' : allDone ? '$primary0' : '$textLight300'}
+                          sx=
+                            {isActive
+                              ? { _dark: { color: '$backgroundDark0' } }
+                              : allDone
+                              ? { _dark: { color: '$textDark0' } }
+                              : { _dark: { color: '$textDark300' } }}
                         >
-                          {doneSets}/{total} sets
+                          {allDone ? '✓' : `${Math.round((doneSets / total) * 100)}%`}
                         </Text>
-                      </VStack>
-                      <Text
-                        size="lg"
-                        fontWeight="$bold"
-                        color={allDone ? '$primary0' : isActive ? '$backgroundLight0' : '$textLight300'}
-                        sx=
-                          {allDone
-                            ? { _dark: { color: '$textDark0' } }
-                            : isActive
-                            ? { _dark: { color: '$backgroundDark0' } }
-                            : { _dark: { color: '$textDark300' } }}
-                      >
-                        {allDone ? '✓' : `${Math.round((doneSets / total) * 100)}%`}
-                      </Text>
-                    </HStack>
-                  </Box>
+                      </HStack>
+                    </Box>
+                  </Pressable>
                 );
                 })}
             </VStack>

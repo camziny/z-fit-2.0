@@ -1,9 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { loadActiveSessionId } from '@/utils/activeWorkoutStorage';
 import { router, usePathname } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState, Linking, type AppStateStatus } from 'react-native';
-
-const STORAGE_KEY = 'z-fit-active-session-id';
 
 function extractSessionIdFromUrl(url: string): string | null {
   try {
@@ -36,13 +34,13 @@ export default function ActiveSessionResume() {
       if (initialUrl) {
         const id = extractSessionIdFromUrl(initialUrl);
         if (id && !pathnameRef.current?.startsWith(`/workout/${id}`)) {
-          router.replace(`/workout/${id}`);
+          router.push(`/workout/${id}`);
           return;
         }
       }
-      const stored = await AsyncStorage.getItem(STORAGE_KEY);
+      const stored = await loadActiveSessionId();
       if (stored && !pathnameRef.current?.startsWith(`/workout/${stored}`)) {
-        router.replace(`/workout/${stored}`);
+        router.push(`/workout/${stored}`);
       }
     };
     handleInitialUrl();
@@ -52,7 +50,7 @@ export default function ActiveSessionResume() {
     const sub = Linking.addEventListener('url', ({ url }) => {
       const id = extractSessionIdFromUrl(url);
       if (id && !pathnameRef.current?.startsWith(`/workout/${id}`)) {
-        router.replace(`/workout/${id}`);
+        router.push(`/workout/${id}`);
       }
     });
     return () => sub.remove();

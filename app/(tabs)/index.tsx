@@ -1,8 +1,10 @@
 import { useThemeMode } from '@/hooks/useThemeMode';
+import { loadActiveSessionId } from '@/utils/activeWorkoutStorage';
 import { useUser } from '@clerk/clerk-expo';
 import { Box, Button, Text, VStack } from '@gluestack-ui/themed';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Dimensions, ScrollView, StyleSheet } from 'react-native';
 
 const { height, width } = Dimensions.get('window');
@@ -10,6 +12,22 @@ const { height, width } = Dimensions.get('window');
 export default function HomeScreen() {
   const { isSignedIn } = useUser();
   const { effectiveColorScheme } = useThemeMode();
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      loadActiveSessionId()
+        .then((sessionId) => {
+          if (isActive) setActiveSessionId(sessionId);
+        })
+        .catch(() => {});
+      return () => {
+        isActive = false;
+      };
+    }, [])
+  );
+
   const logoSource = effectiveColorScheme === 'dark'
     ? require('../../assets/images/transparent_BG_dark.png')
     : require('../../assets/images/transparent_BG_light.png');
@@ -41,7 +59,7 @@ export default function HomeScreen() {
                 bg="$primary0"
                 sx={{ _dark: { bg: '$textDark0' } }}
                 borderRadius={16}
-                onPress={() => router.push('/(tabs)/explore')}
+                onPress={() => router.push(activeSessionId ? `/workout/${activeSessionId}` : '/(tabs)/explore')}
                 h={64}
                 justifyContent="center"
                 alignItems="center"
@@ -53,7 +71,7 @@ export default function HomeScreen() {
                   fontWeight="$semibold"
                   size="lg"
                 >
-                  Start Training
+                  {activeSessionId ? 'Resume Workout' : 'Start Training'}
                 </Text>
               </Button>
 
