@@ -1,10 +1,12 @@
+import { WorkoutHistoryCard } from '@/components/WorkoutHistoryCard';
 import { api } from '@/convex/_generated/api';
+import { clearActiveSession, loadActiveSessionId } from '@/utils/activeWorkoutStorage';
 import { useAuth, useUser } from '@clerk/clerk-expo';
 import { Avatar, AvatarFallbackText, AvatarImage, Box, Button, HStack, Text, VStack } from '@gluestack-ui/themed';
 import { useQuery } from 'convex/react';
 import { router } from 'expo-router';
 import { useMemo } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { Alert, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function ProfileScreen() {
@@ -35,6 +37,25 @@ export default function ProfileScreen() {
   const currentStreak = overview?.currentStreak ?? 0;
   const workoutsPerDay = overview?.workoutsPerDay ?? Array.from({ length: 7 }, () => 0);
 
+  const handleSignOut = async () => {
+    await signOut();
+    // The workout belongs to the account, so nobody else on this device can finish or discard it.
+    await clearActiveSession();
+  };
+
+  const confirmSignOut = async () => {
+    const hasActiveWorkout = Boolean(await loadActiveSessionId().catch(() => null));
+    Alert.alert(
+      'Sign out?',
+      hasActiveWorkout
+        ? 'You have a workout in progress. Finish it first to keep it, because you can’t resume it after signing out.'
+        : 'Your workouts stay saved in your account.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign Out', style: 'destructive', onPress: () => void handleSignOut() },
+      ],
+    );
+  };
 
   return (
     <Box 
@@ -311,72 +332,27 @@ export default function ProfileScreen() {
                   >
                     Recent Activity
                   </Text>
-                  {completedWorkouts.slice(-3).length > 0 ? (
+                  {completedWorkouts.length > 0 ? (
                     <VStack space="md">
-                      {completedWorkouts.slice(-3).reverse().map((session: any, index: number) => {
-                        const completedSets = session.exercises.reduce((acc: number, ex: any) => 
-                          acc + ex.sets.filter((set: any) => set.done).length, 0
-                        );
-                        const duration = session.completedAt && session.startedAt 
-                          ? Math.round((new Date(session.completedAt).getTime() - new Date(session.startedAt).getTime()) / (1000 * 60))
-                          : null;
-                        
-                        return (
-                          <Box
-                            key={session._id}
-                            bg="$backgroundLight0"
-                            sx={{ _dark: { bg: '$backgroundDark0' } }}
-                            borderRadius={12}
-                            p={16}
+                      {completedWorkouts.slice(-3).reverse().map((session) => (
+                        <WorkoutHistoryCard key={session._id} session={session} />
+                      ))}
+                      {completedWorkouts.length > 3 && (
+                        <Button
+                          variant="link"
+                          size="sm"
+                          onPress={() => router.push('/history')}
+                        >
+                          <Text
+                            size="sm"
+                            fontWeight="$medium"
+                            color="$textLight0"
+                            sx={{ _dark: { color: '$textDark0' } }}
                           >
-                            <VStack space="sm">
-                              <HStack justifyContent="space-between" alignItems="center">
-                                <VStack space="xs">
-                                  <Text 
-                                    size="sm" 
-                                    fontWeight="$medium" 
-                                    color="$textLight0"
-                                    sx={{ _dark: { color: '$textDark0' } }}
-                                  >
-                                    {session.exercises.length} exercises • {completedSets} sets
-                                  </Text>
-                                  <Text 
-                                    size="xs" 
-                                    color="$textLight300"
-                                    sx={{ _dark: { color: '$textDark300' } }}
-                                  >
-                                    {new Date(session.completedAt).toLocaleDateString('en-US', { 
-                                      month: 'short', 
-                                      day: 'numeric',
-                                      weekday: 'short'
-                                    })}
-                                    {duration && ` • ${duration}min`}
-                                  </Text>
-                                </VStack>
-                                <Text 
-                                  size="lg" 
-                                  fontWeight="$bold"
-                                  color="$primary0"
-                                  sx={{ _dark: { color: '$textDark0' } }}
-                                >
-                                  ✓
-                                </Text>
-                              </HStack>
-                              {session.exercises.length > 0 && (
-                                <Text 
-                                  size="xs" 
-                                  color="$textLight200"
-                                  sx={{ _dark: { color: '$textDark200' } }}
-                                  numberOfLines={1}
-                                >
-                                  {session.exercises.slice(0, 3).map((ex: any) => ex.exerciseName || 'Exercise').join(', ')}
-                                  {session.exercises.length > 3 ? ` +${session.exercises.length - 3} more` : ''}
-                                </Text>
-                              )}
-                            </VStack>
-                          </Box>
-                        );
-                      })}
+                            See All Workouts
+                          </Text>
+                        </Button>
+                      )}
                     </VStack>
                   ) : (
                     <Text 
@@ -414,7 +390,7 @@ export default function ProfileScreen() {
                     borderColor="$primary0"
                     sx={{ _dark: { borderColor: '$textDark0' } }}
                     borderWidth={2}
-                    onPress={() => signOut()}
+                    onPress={confirmSignOut}
                     borderRadius={12}
                     h={48}
                     justifyContent="center"

@@ -150,6 +150,20 @@ function AppLayout() {
                   gestureEnabled: false,
                 }} 
               />
+              <Stack.Screen
+                name="history/index"
+                options={{
+                  ...headerOptions,
+                  title: 'Workout History',
+                }}
+              />
+              <Stack.Screen
+                name="history/[sessionId]"
+                options={{
+                  ...headerOptions,
+                  title: 'Workout',
+                }}
+              />
             </Stack>
             <StatusBar style={effectiveColorScheme === 'dark' ? 'light' : 'dark'} />
           </ThemeProvider>
