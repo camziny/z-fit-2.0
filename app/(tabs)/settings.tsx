@@ -1,4 +1,5 @@
 import { api } from '@/convex/_generated/api';
+import { useEnableGroupNotifications } from '@/hooks/usePushNotifications';
 import { useThemeMode } from '@/hooks/useThemeMode';
 import { useWeightUnit } from '@/hooks/useWeightUnit';
 import { useAuth } from '@clerk/clerk-expo';
@@ -24,6 +25,7 @@ export default function SettingsScreen() {
   const { themeMode, setThemeMode } = useThemeMode();
   const { weightUnit, setWeightUnit } = useWeightUnit();
   const notificationSettings = useQuery(api.notifications.getSettings, isSignedIn ? {} : 'skip');
+  const enableGroupNotifications = useEnableGroupNotifications();
   const updateNotificationPrefs = useMutation(api.notifications.updateNotificationPrefs);
 
   const toggleGroupWorkoutNotifications = async () => {
@@ -33,6 +35,7 @@ export default function SettingsScreen() {
     await updateNotificationPrefs({
       notifyOnGroupWorkout: !notificationSettings.notifyOnGroupWorkout,
     });
+    if (!notificationSettings.notifyOnGroupWorkout) await enableGroupNotifications({ isUserRequest: true });
   };
 
   const toggleWeeklyRecapNotifications = async () => {
@@ -42,6 +45,7 @@ export default function SettingsScreen() {
     await updateNotificationPrefs({
       notifyWeeklyRecap: !notificationSettings.notifyWeeklyRecap,
     });
+    if (!notificationSettings.notifyWeeklyRecap) await enableGroupNotifications({ isUserRequest: true });
   };
 
   return (
@@ -107,6 +111,9 @@ export default function SettingsScreen() {
                     <Pressable
                       key={option.value}
                       onPress={() => setThemeMode(option.value)}
+                      accessibilityRole="radio"
+                      accessibilityLabel={`${option.label}. ${option.description}`}
+                      accessibilityState={{ checked: themeMode === option.value }}
                     >
                       {({ pressed }) => (
                         <Box
@@ -211,6 +218,9 @@ export default function SettingsScreen() {
                     <Pressable
                       key={option.value}
                       onPress={() => setWeightUnit(option.value)}
+                      accessibilityRole="radio"
+                      accessibilityLabel={option.description}
+                      accessibilityState={{ checked: weightUnit === option.value }}
                     >
                       {({ pressed }) => (
                         <Box
@@ -305,7 +315,12 @@ export default function SettingsScreen() {
                   </VStack>
 
                   <VStack space="md">
-                    <Pressable onPress={toggleGroupWorkoutNotifications}>
+                    <Pressable
+                      onPress={toggleGroupWorkoutNotifications}
+                      accessibilityRole="switch"
+                      accessibilityLabel="Notify when a group member completes a workout"
+                      accessibilityState={{ checked: Boolean(notificationSettings?.notifyOnGroupWorkout) }}
+                    >
                       {({ pressed }) => (
                         <Box
                           bg={notificationSettings?.notifyOnGroupWorkout ? '$primary0' : 'transparent'}
@@ -357,7 +372,12 @@ export default function SettingsScreen() {
                       )}
                     </Pressable>
 
-                    <Pressable onPress={toggleWeeklyRecapNotifications}>
+                    <Pressable
+                      onPress={toggleWeeklyRecapNotifications}
+                      accessibilityRole="switch"
+                      accessibilityLabel="Weekly recap"
+                      accessibilityState={{ checked: Boolean(notificationSettings?.notifyWeeklyRecap) }}
+                    >
                       {({ pressed }) => (
                         <Box
                           bg={notificationSettings?.notifyWeeklyRecap ? '$primary0' : 'transparent'}

@@ -7,6 +7,7 @@ import { useMutation, useQuery } from 'convex/react';
 import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
+import { useEnableGroupNotifications } from '@/hooks/usePushNotifications';
 import { useThemeMode } from '@/hooks/useThemeMode';
 
 export default function GroupsScreen() {
@@ -19,6 +20,7 @@ export default function GroupsScreen() {
   const createGroup = useMutation(api.groups.create);
   const acceptInvite = useMutation(api.groups.acceptInvite);
   const declineInvite = useMutation(api.groups.declineInvite);
+  const enableGroupNotifications = useEnableGroupNotifications();
 
   const [showCreate, setShowCreate] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -43,6 +45,7 @@ export default function GroupsScreen() {
       setShowCreate(false);
       showToast('Group created');
       router.push(`/groups/${result.groupId}` as Href);
+      void enableGroupNotifications();
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Failed to create group');
     } finally {
@@ -56,6 +59,7 @@ export default function GroupsScreen() {
       const groupId = await acceptInvite({ invitationId });
       showToast('Joined group');
       router.push(`/groups/${groupId}` as Href);
+      void enableGroupNotifications();
     } catch (acceptError) {
       showToast(acceptError instanceof Error ? acceptError.message : 'Failed to accept invite');
     } finally {
@@ -96,7 +100,7 @@ export default function GroupsScreen() {
                 Compete and compare stats with friends
               </Text>
             </VStack>
-            <Pressable onPress={openCreate} hitSlop={8}>
+            <Pressable onPress={openCreate} hitSlop={8} accessibilityRole="button" accessibilityLabel="Create group">
               {({ pressed }) => (
                 <Box
                   bg="$primary0"
@@ -327,7 +331,12 @@ export default function GroupsScreen() {
                 YOUR GROUPS
               </Text>
               {groups.map((group) => (
-                <Pressable key={group._id} onPress={() => router.push(`/groups/${group._id}` as Href)}>
+                <Pressable
+                  key={group._id}
+                  onPress={() => router.push(`/groups/${group._id}` as Href)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${group.name}`}
+                >
                   {({ pressed }) => (
                     <Box
                       bg="$cardLight"
