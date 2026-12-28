@@ -132,8 +132,8 @@ function getHighlight(
 }
 
 function hasExpandableDetail(entry: LeaderboardEntry): boolean {
-  if (entry.detail.type === 'prsThisMonth') return capPrs(entry.detail.prs).overflow > 0;
-  if (entry.detail.type === 'workoutsThisWeek') return capWorkouts(entry.detail.workouts).overflow > 0;
+  if (entry.detail.type === 'prsThisMonth') return entry.detail.prs.length > 1;
+  if (entry.detail.type === 'workoutsThisWeek') return entry.detail.workouts.length > 1;
   return false;
 }
 
@@ -294,7 +294,11 @@ function ActivityCard({
   }
 
   return (
-    <Pressable onPress={() => canExpand && setExpanded((prev) => !prev)}>
+    <Pressable
+      onPress={() => canExpand && setExpanded((prev) => !prev)}
+      accessibilityRole={canExpand ? 'button' : undefined}
+      accessibilityState={canExpand ? { expanded } : undefined}
+    >
       {({ pressed }) => (
         <Box
           bg="$cardLight"
@@ -493,7 +497,12 @@ export default function GroupLeaderboardScreen() {
             {(['leaderboard', 'activity'] as GroupView[]).map((tab) => {
               const active = view === tab;
               return (
-                <Pressable key={tab} onPress={() => handleSelectView(tab)}>
+                <Pressable
+                  key={tab}
+                  onPress={() => handleSelectView(tab)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                >
                   <Box
                     pt={2}
                     pb={12}
@@ -556,7 +565,13 @@ export default function GroupLeaderboardScreen() {
                   {metricOptions.map((option) => {
                     const active = metric === option.value;
                     return (
-                      <Pressable key={option.value} flex={1} onPress={() => handleSelectMetric(option.value)}>
+                      <Pressable
+                        key={option.value}
+                        flex={1}
+                        onPress={() => handleSelectMetric(option.value)}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                      >
                         <Box
                           bg={active ? '$cardLight' : 'transparent'}
                           sx={{ _dark: { bg: active ? '$cardDark' : 'transparent' } }}
@@ -606,7 +621,12 @@ export default function GroupLeaderboardScreen() {
                   <Text size="md" fontWeight="$semibold" color="$textLight0" sx={{ _dark: { color: '$textDark0' } }}>
                     Invite friends
                   </Text>
-                  <Pressable hitSlop={8} onPress={() => { setShowInvite(false); setSearchQuery(''); }}>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => { setShowInvite(false); setSearchQuery(''); }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close invite"
+                  >
                     <Ionicons name="close" size={20} color={mutedIcon} />
                   </Pressable>
                 </HStack>

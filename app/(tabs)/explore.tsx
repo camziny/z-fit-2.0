@@ -50,6 +50,8 @@ export default function ExploreScreen() {
               <Pressable
                 key={category.bodyPart}
                 onPress={() => router.push(`/workouts/${category.bodyPart}`)}
+                accessibilityRole="button"
+                accessibilityLabel={`${category.name} workouts`}
               >
                 {({ pressed }) => (
                   <Box
