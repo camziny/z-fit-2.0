@@ -26,6 +26,49 @@ export function estimateWeightForReps(oneRepMax: number, reps: number): number {
   return oneRepMax / (1 + reps / 30);
 }
 
+export type EstimateType = '1rm' | 'working';
+
+export function convertEstimate(value: number, from: EstimateType, to: EstimateType): number {
+  if (from === to) return value;
+  return to === '1rm'
+    ? estimateOneRepMax(value, DEFAULT_WORKING_REPS)
+    : estimateWeightForReps(value, DEFAULT_WORKING_REPS);
+}
+
+export type StrengthHistory = {
+  assessment?: { value: number; unit: WeightUnit; type: EstimateType; createdAt: number };
+  completedSet?: { weightKg: number; reps: number; completedAt: number };
+  progression?: {
+    lastCompletedWeightKg?: number;
+    lastCompletedReps?: number;
+    nextPlannedWeightKg?: number;
+    lastUpdatedAt: number;
+  };
+};
+
+/**
+ * One-rep max from whichever is newer: the lifter's own estimate or their last workout.
+ * An effort rating given after that workout replaces its weight with the progressed one.
+ */
+export function oneRepMaxFromHistory(
+  { assessment, completedSet, progression }: StrengthHistory,
+  convertToDisplay: (value: number, fromUnit: WeightUnit) => number
+): number | undefined {
+  const estimated =
+    assessment && convertEstimate(convertToDisplay(assessment.value, assessment.unit), assessment.type, '1rm');
+  const workoutAt = Math.max(completedSet?.completedAt ?? 0, progression?.lastUpdatedAt ?? 0);
+  if (assessment && assessment.createdAt >= workoutAt) return estimated;
+
+  const isRated = progression && progression.lastUpdatedAt >= (completedSet?.completedAt ?? 0);
+  const weightKg = isRated
+    ? progression.nextPlannedWeightKg ?? progression.lastCompletedWeightKg
+    : completedSet?.weightKg;
+  const reps = (isRated ? progression.lastCompletedReps : undefined) ?? completedSet?.reps;
+  // Older ratings didn't record reps. Guessing too many would suggest a weight that is too heavy.
+  if (weightKg === undefined || reps === undefined) return estimated;
+  return estimateOneRepMax(convertToDisplay(weightKg, 'kg'), reps);
+}
+
 export function getDisplayIncrement(weightUnit: WeightUnit, exerciseMeta?: ExerciseWeightMeta): number {
   const isPair = exerciseMeta?.loadingMode === 'pair';
   if (weightUnit === 'kg') return isPair ? 5 : 2.5;

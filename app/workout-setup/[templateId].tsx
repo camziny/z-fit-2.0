@@ -1,28 +1,33 @@
 import { api } from '@/convex/_generated/api';
 import type { Id } from '@/convex/_generated/dataModel';
 import { useAnonKey } from '@/hooks/useAnonKey';
+import { useDiscardWorkout } from '@/hooks/useDiscardWorkout';
 import { useThemeMode } from '@/hooks/useThemeMode';
 import { useWeightUnit } from '@/hooks/useWeightUnit';
+import { useWorkoutCredentials } from '@/hooks/useWorkoutCredentials';
 import {
-  DEFAULT_WORKING_REPS,
   buildPlannedWeightsInKg,
   capLightIsolationWeight,
-  estimateOneRepMax,
+  convertEstimate,
   estimateWeightForReps,
   getDisplayIncrement,
   getReferenceStrengthMultiplier,
+  oneRepMaxFromHistory,
   roundGymDisplayWeight,
+  type EstimateType,
   type PlannedWeightValue,
+  type StrengthHistory,
 } from '@/utils/workoutPlanning';
-import { useAuth, useUser } from '@clerk/clerk-expo';
+import { useUser } from '@clerk/clerk-expo';
 import { Box, Button, HStack, Text, VStack } from '@gluestack-ui/themed';
-import { useFocusEffect } from '@react-navigation/native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useMutation, useQuery } from 'convex/react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, TextInput } from 'react-native';
-import { saveActiveSession } from '@/utils/activeWorkoutStorage';
+import { loadActiveSession, saveActiveSession } from '@/utils/activeWorkoutStorage';
+import { formatLoad } from '@/utils/weights';
+import { withTimeout } from '@/utils/withTimeout';
 import {
   fetchPublicWorkoutSetupBaseData,
   startWorkoutFromTemplateOverHttp,
@@ -57,23 +62,12 @@ const keyExercisesByBodyPart: Record<string, { press?: string[], pull?: string[]
   core: { press: [], pull: [] }
 };
 
-const ACTIVE_SESSION_STORAGE_KEY = 'z-fit-active-session-id';
+// Offline, history never arrives. Ask for an estimate rather than waiting on it.
+const HISTORY_WAIT_MS = 4000;
 const debugWorkoutLoading = process.env.EXPO_PUBLIC_WORKOUT_LOAD_DEBUG === 'true';
 
 const getParamValue = (value: string | string[] | undefined): string | undefined =>
   Array.isArray(value) ? value[0] : value;
-
-const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> => {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error(message)), timeoutMs);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
-};
 
 const matchesExerciseKey = (exerciseName: string, key: string): boolean => {
   const normalizedName = exerciseName.toLowerCase();
@@ -103,7 +97,6 @@ export default function WorkoutSetupScreen() {
   const routeSetCount = getParamValue((params as any)?.setCount);
   const routeEstimatedMinutes = getParamValue((params as any)?.estimatedMinutes);
   const { user } = useUser();
-  const { getToken } = useAuth();
   const { anonKey: storedAnonKey, isLoaded: isAnonLoaded } = useAnonKey();
   const { weightUnit, convertWeight } = useWeightUnit();
   const { effectiveColorScheme } = useThemeMode();
@@ -130,20 +123,22 @@ export default function WorkoutSetupScreen() {
         ? httpSetupBaseData
         : cachedSetupBaseData;
   const baseTemplate = setupBaseData?.template;
-  const setupData = useQuery(
+  // This screen stays open under the workout, where every finished set would re-run the query.
+  const isFocused = useIsFocused();
+  const liveSetupData = useQuery(
     api.sessions.getSetupData,
-    templateId && baseTemplate && (user || isAnonLoaded)
+    isFocused && templateId && baseTemplate && (user || isAnonLoaded)
       ? {
           templateId: templateId as Id<'templates'>,
           anonKey: user ? undefined : (storedAnonKey || undefined),
         }
       : 'skip'
   );
+  const [lastSetupData, setLastSetupData] = useState(liveSetupData);
+  if (liveSetupData !== undefined && liveSetupData !== lastSetupData) setLastSetupData(liveSetupData);
+  const setupData = liveSetupData ?? lastSetupData;
   const template = setupBaseData?.template;
   const exercises = setupBaseData?.exercises as any[] | undefined;
-  const progressions = setupData?.progressions;
-  const latestCompleted = setupData?.latestCompleted;
-  const latestAssessments = setupData?.latestAssessments;
   const loadingTitle = template?.name ?? routeTemplateName ?? 'Workout setup';
   const loadingMeta = [
     routeExerciseCount ? `${routeExerciseCount} exercises` : undefined,
@@ -152,10 +147,14 @@ export default function WorkoutSetupScreen() {
   ].filter(Boolean).join(' · ');
   const recordAssessment = useMutation(api.sessions.recordAssessment);
   const [isStartingWorkout, setIsStartingWorkout] = useState(false);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<{ _id: string; templateId?: string } | null>(null);
+  const isResuming = activeSession !== null && String(activeSession.templateId) === templateId;
+  const discardWorkout = useDiscardWorkout();
+  const getCredentials = useWorkoutCredentials();
   
-  const [assessmentData, setAssessmentData] = useState<Record<string, { value: number; type: '1rm' | 'working' }>>({});
-  const [step, setStep] = useState<'assessment' | 'weights'>('assessment');
+  // One-rep maxes entered on this screen, in the display unit.
+  const [enteredOneRepMaxes, setEnteredOneRepMaxes] = useState<Record<string, number>>({});
+  const [step, setStep] = useState<'loadingHistory' | 'assessment' | 'weights'>('loadingHistory');
   const [plannedWeights, setPlannedWeights] = useState<Record<string, PlannedWeightValue>>({});
 
   useEffect(() => {
@@ -215,20 +214,13 @@ export default function WorkoutSetupScreen() {
     });
   }, [cachedSetupBaseData, httpSetupBaseData, liveSetupBaseData, templateId]);
 
-  const assessmentQuestions = useMemo<{ exercise: any; type: '1rm' | 'working'; question: string }[]>(() => {
-    if (!template || !exercises) return [];
-    const itemsSorted = [...(template.items || [])].sort((a: any, b: any) => a.order - b.order);
-    const weightedByOrder = itemsSorted
-      .map((it: any) => (exercises as any[]).find((ex: any) => ex._id === it.exerciseId))
-      .filter((ex: any) => ex && ex.isWeighted);
-    if (weightedByOrder.length === 0) return [];
-    
-    const primary = weightedByOrder[0];
-    return [{
-      exercise: primary,
-      type: '1rm' as const,
-      question: `What's your estimated 1RM for ${primary.name.toLowerCase()}?`
-    }];
+  // The first weighted exercise. The other weights are worked out from it.
+  const estimateExercise = useMemo<any>(() => {
+    if (!template || !exercises) return undefined;
+    return [...(template.items || [])]
+      .sort((a: any, b: any) => a.order - b.order)
+      .map((it: any) => exercises.find((ex: any) => ex._id === it.exerciseId))
+      .find((ex: any) => ex?.isWeighted);
   }, [template, exercises]);
 
   const isLikelyDumbbellName = (name: string): boolean => {
@@ -236,9 +228,10 @@ export default function WorkoutSetupScreen() {
     return n.includes('dumbbell') || n.includes('lunge');
   };
 
-  const currentQuestion = assessmentQuestions[0];
-  const [currentAnswer, setCurrentAnswer] = useState('');
-  const [dontKnow, setDontKnow] = useState(false);
+  // Null until the user changes it, so a cleared field stays empty instead of showing the prefill.
+  const [editedAnswer, setEditedAnswer] = useState<string | null>(null);
+  const [estimateType, setEstimateType] = useState<EstimateType>('1rm');
+  const isWorkingWeight = estimateType === 'working';
 
   const roundGym = useCallback(
     (weight: number, exerciseMeta?: any): number =>
@@ -246,30 +239,30 @@ export default function WorkoutSetupScreen() {
     [weightUnit]
   );
 
-  const calculateSuggestedWeight = useCallback(
-    (baseWeight: number, baseType: '1rm' | 'working', targetReps: number, exerciseMeta?: any): number => {
-      const estimatedOneRm = baseType === '1rm'
-        ? baseWeight
-        : estimateOneRepMax(baseWeight, DEFAULT_WORKING_REPS);
-      const raw = estimateWeightForReps(estimatedOneRm, targetReps);
-      return roundGym(raw, exerciseMeta);
-    },
+  const calculateSuggestedWeightsForSets = useCallback(
+    (oneRepMax: number, sets: any[], exerciseMeta?: any): number[] =>
+      sets.map((set: any) => roundGym(estimateWeightForReps(oneRepMax, set.reps), exerciseMeta)),
     [roundGym]
   );
 
-  const calculateSuggestedWeightsForSets = useCallback(
-    (baseWeight: number, baseType: '1rm' | 'working', sets: any[], exerciseMeta?: any): number[] =>
-      sets.map((set: any) => calculateSuggestedWeight(baseWeight, baseType, set.reps, exerciseMeta)),
-    [calculateSuggestedWeight]
+  const oneRepMaxFor = useCallback(
+    (exerciseId: string): number | undefined => {
+      const history: StrengthHistory = {
+        assessment: setupData?.latestAssessments[exerciseId],
+        completedSet: setupData?.latestCompletedSets?.[exerciseId],
+        progression: setupData?.progressions[exerciseId],
+      };
+      return oneRepMaxFromHistory(history, (value, fromUnit) => convertWeight(value, fromUnit, weightUnit));
+    },
+    [convertWeight, setupData, weightUnit]
   );
 
   const estimateFromKeyExercises = useCallback(
-    (overrideAssessments?: Record<string, { value: number; type: '1rm' | 'working' }>) => {
+    (entered: Record<string, number> = enteredOneRepMaxes) => {
       if (!template || !exercises) return {};
 
       const suggestions: Record<string, PlannedWeightValue> = {};
       const weightedExercises = exercises.filter((ex: any) => ex.isWeighted);
-      const effectiveAssessments = overrideAssessments ?? assessmentData;
       const itemsSorted = [...(template.items || [])].sort((a: any, b: any) => a.order - b.order);
       const weightedItems = itemsSorted
         .map((item: any) => ({
@@ -282,23 +275,7 @@ export default function WorkoutSetupScreen() {
         return getMovementTypeForBodyPart(template.bodyPart, ex);
       };
 
-      const directDataFor = (exerciseId: string): { value: number; type: '1rm' | 'working' } | undefined => {
-        if (effectiveAssessments[exerciseId]) return effectiveAssessments[exerciseId];
-        const latest = (latestAssessments as any)?.[exerciseId];
-        if (latest) {
-          const baseUnit = (latest.unit as any) || weightUnit;
-          return { value: convertWeight(latest.value, baseUnit, weightUnit as any), type: latest.type };
-        }
-        const lastCompletedKg = (latestCompleted as any)?.[exerciseId];
-        if (lastCompletedKg !== undefined) {
-          return { value: convertWeight(lastCompletedKg, 'kg', weightUnit), type: 'working' };
-        }
-        const progression = (progressions as any)?.[exerciseId];
-        if (progression?.nextPlannedWeightKg !== undefined) {
-          return { value: convertWeight(progression.nextPlannedWeightKg, 'kg', weightUnit), type: 'working' };
-        }
-        return undefined;
-      };
+      const directOneRepMaxFor = (exerciseId: string) => entered[exerciseId] ?? oneRepMaxFor(exerciseId);
 
       const templateWeightsFor = (item: any, exMeta: any): number[] | undefined => {
         const firstKnownWeight = item.sets.find((set: any) => set.weight !== undefined)?.weight;
@@ -311,10 +288,10 @@ export default function WorkoutSetupScreen() {
 
       const references = weightedItems
         .map(({ item, ex }: any) => {
-          const data = directDataFor(item.exerciseId);
-          return data ? { item, ex, data, movement: movementTypeFor(ex) } : null;
+          const oneRepMax = directOneRepMaxFor(item.exerciseId);
+          return oneRepMax !== undefined ? { item, ex, oneRepMax, movement: movementTypeFor(ex) } : null;
         })
-        .filter(Boolean) as { item: any; ex: any; data: { value: number; type: '1rm' | 'working' }; movement?: 'press' | 'pull' }[];
+        .filter(Boolean) as { item: any; ex: any; oneRepMax: number; movement?: 'press' | 'pull' }[];
       const anchorExerciseId = weightedItems[0]?.item?.exerciseId;
       const primaryReference =
         references.find((reference) => reference.item.exerciseId === anchorExerciseId) ??
@@ -322,9 +299,9 @@ export default function WorkoutSetupScreen() {
 
       weightedItems.forEach(({ item, ex }: any) => {
         const exMeta = ex;
-        const directData = directDataFor(item.exerciseId);
-        if (directData) {
-          suggestions[item.exerciseId] = calculateSuggestedWeightsForSets(directData.value, directData.type, item.sets, exMeta);
+        const directOneRepMax = directOneRepMaxFor(item.exerciseId);
+        if (directOneRepMax !== undefined) {
+          suggestions[item.exerciseId] = calculateSuggestedWeightsForSets(directOneRepMax, item.sets, exMeta);
         } else {
           const templateWeights = templateWeightsFor(item, exMeta);
           if (templateWeights) {
@@ -341,8 +318,7 @@ export default function WorkoutSetupScreen() {
                 hasFamilyReference: !!familyReference,
               });
               suggestions[item.exerciseId] = calculateSuggestedWeightsForSets(
-                fallbackReference.data.value * multiplier,
-                fallbackReference.data.type,
+                fallbackReference.oneRepMax * multiplier,
                 item.sets,
                 exMeta
               );
@@ -358,78 +334,84 @@ export default function WorkoutSetupScreen() {
 
       return suggestions;
     },
-    [template, exercises, assessmentData, latestAssessments, progressions, latestCompleted, convertWeight, weightUnit, calculateSuggestedWeightsForSets, roundGym]
+    [template, exercises, enteredOneRepMaxes, oneRepMaxFor, convertWeight, weightUnit, calculateSuggestedWeightsForSets, roundGym]
   );
 
-  useEffect(() => {
-    if (!currentQuestion) return;
-    if (currentAnswer && Number(currentAnswer.replace(/[^0-9.]/g, '')) > 0) return;
-    const latest = (latestAssessments as any)?.[currentQuestion.exercise._id];
-    const progression = (progressions as any)?.[currentQuestion.exercise._id];
-    const lastCompletedKg = (latestCompleted as any)?.[currentQuestion.exercise._id];
-    let baseValInCurrentUnit: number | undefined;
-    let baseType: '1rm' | 'working' | undefined;
-    if (latest) {
-      const baseUnit = (latest.unit as any) || weightUnit;
-      baseValInCurrentUnit = convertWeight(latest.value, baseUnit, weightUnit as any);
-      baseType = latest.type;
-    } else if (lastCompletedKg !== undefined) {
-      baseValInCurrentUnit = convertWeight(lastCompletedKg, 'kg', weightUnit as any);
-      baseType = 'working';
-    } else if (progression?.nextPlannedWeightKg !== undefined) {
-      baseValInCurrentUnit = convertWeight(progression.nextPlannedWeightKg, 'kg', weightUnit as any);
-      baseType = 'working';
-    }
-    if (baseValInCurrentUnit === undefined) return;
-    let prefFill = baseValInCurrentUnit;
-    if (currentQuestion.type === '1rm' && baseType === 'working') {
-      prefFill = baseValInCurrentUnit * (1 + 10 / 30);
-    } else if (currentQuestion.type === 'working' && baseType === '1rm') {
-      prefFill = baseValInCurrentUnit / (1 + 10 / 30);
-    }
-    const rounded = roundGym(prefFill, currentQuestion.exercise);
-    setCurrentAnswer(String(rounded));
-  }, [currentQuestion, latestAssessments, progressions, latestCompleted, weightUnit, currentAnswer, convertWeight, roundGym]);
+  const knownOneRepMax = estimateExercise
+    ? enteredOneRepMaxes[estimateExercise._id] ?? oneRepMaxFor(estimateExercise._id)
+    : undefined;
+  const prefilledAnswer =
+    knownOneRepMax === undefined
+      ? ''
+      : String(roundGym(convertEstimate(knownOneRepMax, '1rm', estimateType), estimateExercise));
+  const currentAnswer = editedAnswer ?? prefilledAnswer;
+  const answerValue = Number(currentAnswer.replace(/[^0-9.]/g, '')) || 0;
 
-  const onAnswerQuestion = () => {
-    if (!currentQuestion || !currentAnswer) return;
-    
-    const value = Number(currentAnswer.replace(/[^0-9.]/g, ''));
-    if (isNaN(value) || value <= 0) return;
-    
-    const effectiveType = (dontKnow ? 'working' : currentQuestion.type) as '1rm' | 'working';
-    const updatedData = {
-      ...assessmentData,
-      [currentQuestion.exercise._id]: { value, type: effectiveType }
-    };
-    
-    setAssessmentData(updatedData);
-    recordAssessment({
-      anonKey: user ? undefined : (storedAnonKey || undefined),
-      exerciseId: currentQuestion.exercise._id,
-      type: effectiveType as any,
-      value,
-      unit: weightUnit as any,
-    });
-    
-    const suggestions = estimateFromKeyExercises(updatedData);
-    setPlannedWeights(suggestions);
-    setStep('weights');
-    
-    setCurrentAnswer('');
-    setDontKnow(false);
+  const onAdjustAnswer = (direction: 1 | -1) => {
+    const increment = getDisplayIncrement(weightUnit, estimateExercise);
+    setEditedAnswer(String(roundGym(Math.max(0, answerValue + direction * increment), estimateExercise)));
   };
 
-  const onStartWorkout = async () => {
-    if (activeSessionId) {
-      router.push(`/workout/${activeSessionId}`);
+  const onToggleEstimateType = () => {
+    const nextType: EstimateType = isWorkingWeight ? '1rm' : 'working';
+    if (answerValue > 0) {
+      setEditedAnswer(String(roundGym(convertEstimate(answerValue, estimateType, nextType), estimateExercise)));
+    }
+    setEstimateType(nextType);
+  };
+
+  const onAnswerQuestion = () => {
+    if (!estimateExercise || answerValue <= 0) return;
+    
+    const updatedOneRepMaxes = {
+      ...enteredOneRepMaxes,
+      [estimateExercise._id]: convertEstimate(answerValue, estimateType, '1rm'),
+    };
+    
+    setEnteredOneRepMaxes(updatedOneRepMaxes);
+    recordAssessment({
+      anonKey: user ? undefined : (storedAnonKey || undefined),
+      exerciseId: estimateExercise._id,
+      type: estimateType,
+      value: answerValue,
+      unit: weightUnit,
+    });
+    
+    setPlannedWeights(estimateFromKeyExercises(updatedOneRepMaxes));
+    setStep('weights');
+  };
+
+  const onStartPress = () => {
+    if (!activeSession) {
+      void startWorkout();
       return;
     }
+    const resume = () => router.push(`/workout/${activeSession._id}`);
+    if (isResuming) {
+      resume();
+      return;
+    }
+    Alert.alert(
+      'You have a workout in progress',
+      'Resume it, or discard it to start this one.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Resume Workout', onPress: resume },
+        { text: 'Discard & Start New', style: 'destructive', onPress: () => void startWorkout(activeSession._id) },
+      ]
+    );
+  };
+
+  const startWorkout = async (discardSessionId?: string) => {
     if (!template || isStartingWorkout) return;
     
     setIsStartingWorkout(true);
     
     try {
+      if (discardSessionId) {
+        await discardWorkout(discardSessionId);
+        setActiveSession(null);
+      }
       const weightsInKg = buildPlannedWeightsInKg(
         plannedWeights,
         weightUnit,
@@ -437,31 +419,21 @@ export default function WorkoutSetupScreen() {
         convertWeight
       );
       
-      const authToken = user
-        ? await withTimeout(getToken({ template: 'convex' }), 3000, 'Unable to get auth token')
-        : undefined;
+      const credentials = await getCredentials();
       const result = await withTimeout(
         startWorkoutFromTemplateOverHttp({
           templateId: template._id,
-          anonKey: user ? undefined : (storedAnonKey || undefined),
           plannedWeights: weightsInKg,
-          authToken,
+          ...credentials,
         }),
         12000,
         'Workout start timed out'
       );
-      const sessionId = typeof result === 'string' ? result : result.sessionId;
-      const nextSessionId = String(sessionId);
-      setActiveSessionId(nextSessionId);
       try {
-        if (typeof result === 'string') {
-          await AsyncStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, nextSessionId);
-        } else {
-          await saveActiveSession(result.session);
-        }
+        await saveActiveSession(result.session);
       } catch {}
       setIsStartingWorkout(false);
-      router.push(`/workout/${sessionId}`);
+      router.push(`/workout/${result.sessionId}`);
     } catch (error) {
       setIsStartingWorkout(false);
       const message = error instanceof Error ? error.message : 'Something went wrong. Please try again.';
@@ -474,12 +446,12 @@ export default function WorkoutSetupScreen() {
       let isActive = true;
 
       setIsStartingWorkout(false);
-      AsyncStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)
-        .then((storedSessionId) => {
-          if (isActive) setActiveSessionId(storedSessionId);
+      loadActiveSession()
+        .then((session) => {
+          if (isActive) setActiveSession(session);
         })
         .catch(() => {
-          if (isActive) setActiveSessionId(null);
+          if (isActive) setActiveSession(null);
         });
 
       return () => {
@@ -489,14 +461,19 @@ export default function WorkoutSetupScreen() {
   );
 
   useEffect(() => {
-    if (step !== 'assessment') return;
-    if (!template || !exercises) return;
-    if (assessmentQuestions.length === 0) {
-      const suggestions = estimateFromKeyExercises();
-      setPlannedWeights(suggestions);
+    if (step !== 'loadingHistory' || !template || !exercises) return;
+    const needsEstimate = estimateExercise && oneRepMaxFor(estimateExercise._id) === undefined;
+    if (!needsEstimate) {
       setStep('weights');
+      return;
     }
-  }, [step, template, exercises, assessmentQuestions, estimateFromKeyExercises]);
+    if (setupData !== undefined) {
+      setStep('assessment');
+      return;
+    }
+    const timer = setTimeout(() => setStep('assessment'), HISTORY_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [step, template, exercises, estimateExercise, oneRepMaxFor, setupData]);
 
   useEffect(() => {
     if (step !== 'weights') return;
@@ -514,7 +491,7 @@ export default function WorkoutSetupScreen() {
       });
       return changed ? next : prev;
     });
-  }, [step, latestAssessments, progressions, latestCompleted, exercises, template, weightUnit, estimateFromKeyExercises]);
+  }, [step, exercises, template, estimateFromKeyExercises]);
 
   const inputStyle = {
     minWidth: 140,
@@ -631,8 +608,8 @@ export default function WorkoutSetupScreen() {
     );
   }
 
-  if (step === 'assessment') {
-    if (!currentQuestion) {
+  if (step !== 'weights') {
+    if (step === 'loadingHistory' || !estimateExercise) {
       return (
         <Box 
           bg="$backgroundLight0" 
@@ -729,34 +706,32 @@ export default function WorkoutSetupScreen() {
                     sx={{ _dark: { color: '$textDark0' } }}
                     textAlign="center"
                   >
-                    {dontKnow
-                      ? `What's a comfortable working weight for ${currentQuestion.exercise.name.toLowerCase()}?`
-                      : isLikelyDumbbellName(currentQuestion.exercise.name)
-                        ? `${currentQuestion.question} (per dumbbell)`
-                        : currentQuestion.question}
+                    {isWorkingWeight
+                      ? `What's a comfortable working weight for ${estimateExercise.name.toLowerCase()}?`
+                      : `What's your estimated 1RM for ${estimateExercise.name.toLowerCase()}?${isLikelyDumbbellName(estimateExercise.name) ? ' (per dumbbell)' : ''}`}
                   </Text>
                   
                   <Button 
                     variant="outline" 
                     size="sm"
-                    onPress={() => setDontKnow(!dontKnow)}
-                    borderColor={dontKnow ? '$primary0' : '$borderLight0'}
+                    onPress={onToggleEstimateType}
+                    borderColor={isWorkingWeight ? '$primary0' : '$borderLight0'}
                     sx={{ 
                       _dark: { 
-                        borderColor: dontKnow ? '$textDark0' : '$borderDark0',
-                        bg: dontKnow ? '$textDark0' : 'transparent'
+                        borderColor: isWorkingWeight ? '$textDark0' : '$borderDark0',
+                        bg: isWorkingWeight ? '$textDark0' : 'transparent'
                       } 
                     }}
                     borderRadius={12}
-                    bg={dontKnow ? "$primary0" : "transparent"}
+                    bg={isWorkingWeight ? "$primary0" : "transparent"}
                   >
                     <Text 
-                      color={dontKnow ? "$backgroundLight0" : "$textLight300"}
-                      sx={{ _dark: { color: dontKnow ? '$backgroundDark0' : '$textDark300' } }}
+                      color={isWorkingWeight ? "$backgroundLight0" : "$textLight300"}
+                      sx={{ _dark: { color: isWorkingWeight ? '$backgroundDark0' : '$textDark300' } }}
                       size="sm"
                       fontWeight="$medium"
                     >
-                      {dontKnow ? 'Use 1RM Instead' : 'Use Working Weight Instead'}
+                      {isWorkingWeight ? 'Use 1RM Instead' : 'Use Working Weight Instead'}
                     </Text>
                   </Button>
                 </VStack>
@@ -770,7 +745,7 @@ export default function WorkoutSetupScreen() {
                       textTransform="uppercase"
                       letterSpacing={1}
                     >
-                      {dontKnow ? `Working Weight (${weightUnit})` : `1RM (${weightUnit})`}
+                      {isWorkingWeight ? `Working Weight (${weightUnit})` : `One-Rep Max (${weightUnit})`}
                     </Text>
                     <HStack alignItems="center" space="sm">
                       <Button
@@ -779,22 +754,18 @@ export default function WorkoutSetupScreen() {
                         borderColor="$borderLight0"
                         sx={{ _dark: { borderColor: '$borderDark0' } }}
                         borderRadius={12}
-                        onPress={() => {
-                          const inc = getDisplayIncrement(weightUnit, currentQuestion.exercise);
-                          const num = Number((currentAnswer || '0').replace(/[^0-9.]/g, '')) || 0;
-                          const next = Math.max(0, num - inc);
-                          const rounded = roundGym(next, currentQuestion.exercise);
-                          setCurrentAnswer(String(rounded));
-                        }}
+                        onPress={() => onAdjustAnswer(-1)}
+                        accessibilityLabel="Decrease estimate"
                       >
                         <Text size="lg" color="$textLight0" sx={{ _dark: { color: '$textDark0' } }}>−</Text>
                       </Button>
                       <TextInput
                         keyboardType="numeric"
-                        placeholder={weightUnit === 'kg' ? (dontKnow ? '60' : '80') : (dontKnow ? '135' : '175')}
+                        placeholder={weightUnit === 'kg' ? (isWorkingWeight ? '60' : '80') : (isWorkingWeight ? '135' : '175')}
                         placeholderTextColor={isDark ? '#6C757D' : '#ADB5BD'}
                         value={currentAnswer}
-                        onChangeText={setCurrentAnswer}
+                        onChangeText={setEditedAnswer}
+                        accessibilityLabel={isWorkingWeight ? `Working weight in ${weightUnit}` : `One-rep max in ${weightUnit}`}
                         style={inputStyle}
                       />
                       <Button
@@ -803,13 +774,8 @@ export default function WorkoutSetupScreen() {
                         borderColor="$borderLight0"
                         sx={{ _dark: { borderColor: '$borderDark0' } }}
                         borderRadius={12}
-                        onPress={() => {
-                          const inc = getDisplayIncrement(weightUnit, currentQuestion.exercise);
-                          const num = Number((currentAnswer || '0').replace(/[^0-9.]/g, '')) || 0;
-                          const next = num + inc;
-                          const rounded = roundGym(next, currentQuestion.exercise);
-                          setCurrentAnswer(String(rounded));
-                        }}
+                        onPress={() => onAdjustAnswer(1)}
+                        accessibilityLabel="Increase estimate"
                       >
                         <Text size="lg" color="$textLight0" sx={{ _dark: { color: '$textDark0' } }}>+</Text>
                       </Button>
@@ -820,7 +786,7 @@ export default function WorkoutSetupScreen() {
                     bg="$primary0"
                     sx={{ _dark: { bg: '$textDark0' } }}
                     onPress={onAnswerQuestion}
-                    isDisabled={!currentAnswer || Number(currentAnswer.replace(/[^0-9.]/g, '')) <= 0}
+                    isDisabled={answerValue <= 0}
                     borderRadius={16}
                     h={56}
                     w="100%"
@@ -884,26 +850,22 @@ export default function WorkoutSetupScreen() {
               color="$textLight300"
               sx={{ _dark: { color: '$textDark300' } }}
             >
-              {template.items.filter((i: any) => (exercises ?? []).find((e: any) => e._id === i.exerciseId)?.isWeighted).length} exercises
+              {template.items.length} exercises
             </Text>
           </VStack>
 
           <VStack space="sm">
             {template.items.map((item: any, idx: number) => {
               const ex = (exercises ?? []).find((e: any) => e._id === item.exerciseId);
-              if (!ex?.isWeighted) return null;
+              if (!ex) return null;
               const exMeta = ex as any;
               const planned = plannedWeights[item.exerciseId];
               const setWeights = Array.isArray(planned)
                 ? planned
                 : item.sets.map(() => typeof planned === 'number' ? planned : 0);
-              const formatW = (w: number) => {
-                const d = exMeta.loadingMode === 'pair' ? w / 2 : w;
-                return `${Math.round(d)}`;
-              };
               const repWeightPairs = item.sets.map((s: any, si: number) => ({
                 reps: s.reps,
-                weight: formatW(setWeights[si] || 0),
+                weight: formatLoad(setWeights[si] || 0, weightUnit, exMeta.loadingMode),
               }));
               const deduped: { reps: number; weight: string; count: number }[] = [];
               for (const p of repWeightPairs) {
@@ -914,10 +876,6 @@ export default function WorkoutSetupScreen() {
                   deduped.push({ ...p, count: 1 });
                 }
               }
-              const pairSuffix = exMeta.loadingMode === 'pair'
-                ? (exMeta.equipment === 'kettlebell' ? ' ea' : ' ea')
-                : '';
-              
               return (
                 <Box
                   key={idx}
@@ -944,14 +902,12 @@ export default function WorkoutSetupScreen() {
                         size="xs" 
                         color="$textLight300"
                         sx={{ _dark: { color: '$textDark300' } }}
-                        numberOfLines={1}
                       >
-                        {deduped.map(d =>
-                          d.count > 1
-                            ? `${d.count}x${d.reps} @ ${d.weight}${pairSuffix}`
-                            : `${d.reps} @ ${d.weight}${pairSuffix}`
-                        ).join('  ·  ')}
-                        {` ${weightUnit}`}
+                        {deduped.map(d => {
+                          const reps = d.count > 1 ? `${d.count} × ${d.reps}` : `${d.reps}`;
+                          return ex.isWeighted ? `${reps} @ ${d.weight}` : reps;
+                        }).join('  ·  ')}
+                        {!ex.isWeighted && ' reps, bodyweight'}
                       </Text>
                     </VStack>
                     {!!item.groupId && (
@@ -970,7 +926,7 @@ export default function WorkoutSetupScreen() {
                           textTransform="uppercase"
                           letterSpacing={0.5}
                         >
-                          SS
+                          Superset
                         </Text>
                       </Box>
                     )}
@@ -984,8 +940,8 @@ export default function WorkoutSetupScreen() {
             <Button 
               bg="$primary0"
               sx={{ _dark: { bg: '$textDark0' }, opacity: isStartingWorkout ? 0.7 : 1 }}
-              onPress={onStartWorkout}
-              isDisabled={isStartingWorkout && !activeSessionId}
+              onPress={onStartPress}
+              isDisabled={isStartingWorkout}
               borderRadius={16}
               h={56}
               w="100%"
@@ -998,15 +954,15 @@ export default function WorkoutSetupScreen() {
                 fontWeight="$semibold"
                 size="lg"
               >
-                {activeSessionId ? 'Resume Workout' : isStartingWorkout ? 'Starting...' : 'Start Workout'}
+                {isStartingWorkout ? 'Starting...' : isResuming ? 'Resume Workout' : 'Start Workout'}
               </Text>
             </Button>
             <Button 
               variant="outline" 
               onPress={() => {
+                setEditedAnswer(null);
+                setEstimateType('1rm');
                 setStep('assessment');
-                setCurrentAnswer('');
-                setDontKnow(false);
               }}
               borderColor="$borderLight0"
               sx={{ _dark: { borderColor: '$borderDark0' } }}
@@ -1022,7 +978,7 @@ export default function WorkoutSetupScreen() {
                 fontWeight="$medium"
                 size="md"
               >
-                Re-enter Estimate
+                Recalibrate Weights
               </Text>
             </Button>
           </VStack>
