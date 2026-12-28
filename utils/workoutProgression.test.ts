@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { computeNextPlannedWeight, getProgressionIncrementKg } from './workoutProgression';
+import {
+  computeNextPlannedWeight,
+  findExercisesMissingRir,
+  findLastCompletedSet,
+  getProgressionIncrementKg,
+} from './workoutProgression';
 
 describe('getProgressionIncrementKg', () => {
   it('uses pair-aware total increments', () => {
@@ -26,5 +31,28 @@ describe('computeNextPlannedWeight', () => {
     expect(computeNextPlannedWeight(40, 2, { loadingMode: 'pair' })).toBe(45);
     expect(computeNextPlannedWeight(40, 3, { loadingMode: 'pair' })).toBe(50);
     expect(computeNextPlannedWeight(40, 4, { loadingMode: 'pair' })).toBe(55);
+  });
+});
+
+describe('findLastCompletedSet', () => {
+  it('ignores the planned weight of sets that were skipped', () => {
+    const sets = [
+      { reps: 8, weight: 50, done: true, completedReps: 6, completedWeight: 50, completedAt: 1 },
+      { reps: 8, weight: 60, done: false },
+    ];
+    expect(findLastCompletedSet(sets)).toEqual({ weightKg: 50, reps: 6, completedAt: 1 });
+    expect(findLastCompletedSet([sets[1]])).toBeUndefined();
+  });
+});
+
+describe('findExercisesMissingRir', () => {
+  it('only asks about weighted exercises that were performed', () => {
+    const exercises = [
+      { rir: 2, sets: [{ done: true, weight: 50 }] },
+      { sets: [{ done: false, weight: 50 }] },
+      { sets: [{ done: true }] },
+      { sets: [{ done: true, weight: 50 }] },
+    ];
+    expect(findExercisesMissingRir(exercises).map(({ index }) => index)).toEqual([3]);
   });
 });

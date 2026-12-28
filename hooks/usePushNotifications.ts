@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react';
-import { Platform } from 'react-native';
+import { useCallback, useEffect } from 'react';
+import { AppState } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { useConvexAuth, useMutation } from 'convex/react';
-import { useAuth, useUser } from '@clerk/clerk-expo';
 import { api } from '@/convex/_generated/api';
+import { hasNotificationPermission, requestNotificationPermission } from '@/utils/notificationPermission';
 
 function getDeviceTimezone(): string {
   try {
@@ -14,55 +14,63 @@ function getDeviceTimezone(): string {
   }
 }
 
-export function usePushNotifications() {
-  const { isSignedIn } = useAuth();
-  const { user } = useUser();
-  const { isAuthenticated, isLoading } = useConvexAuth();
+function useRegisterPushToken() {
   const registerPushToken = useMutation(api.notifications.registerPushToken);
-  const registeredUserIdRef = useRef<string | null>(null);
+
+  return useCallback(async () => {
+    const projectId =
+      Constants.expoConfig?.extra?.eas?.projectId ??
+      Constants.easConfig?.projectId;
+
+    const tokenResponse = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+
+    await registerPushToken({
+      expoPushToken: tokenResponse.data,
+      timezone: getDeviceTimezone(),
+    });
+  }, [registerPushToken]);
+}
+
+/**
+ * Registers this device once notifications are allowed. Checks again whenever the app becomes active,
+ * because permission can be granted by another prompt or in the device settings.
+ */
+export function usePushNotifications() {
+  const { isAuthenticated } = useConvexAuth();
+  const register = useRegisterPushToken();
 
   useEffect(() => {
-    if (!isSignedIn || !user) {
-      registeredUserIdRef.current = null;
-      return;
-    }
-
-    const register = async () => {
-      if (isLoading || !isAuthenticated || registeredUserIdRef.current === user.id) {
-        return;
+    if (!isAuthenticated) return;
+    let isRegistered = false;
+    const registerIfAllowed = async () => {
+      if (isRegistered || !(await hasNotificationPermission())) return;
+      isRegistered = true;
+      try {
+        await register();
+      } catch (error) {
+        isRegistered = false;
+        console.warn('Failed to register for notifications:', error);
       }
-
-      if (Platform.OS === 'web') {
-        return;
-      }
-
-      const { status: existingStatus } = await Notifications.getPermissionsAsync();
-      let finalStatus = existingStatus;
-      if (existingStatus !== 'granted') {
-        const { status } = await Notifications.requestPermissionsAsync();
-        finalStatus = status;
-      }
-
-      if (finalStatus !== 'granted') {
-        return;
-      }
-
-      const projectId =
-        Constants.expoConfig?.extra?.eas?.projectId ??
-        Constants.easConfig?.projectId;
-
-      const tokenResponse = await Notifications.getExpoPushTokenAsync(
-        projectId ? { projectId } : undefined
-      );
-
-      await registerPushToken({
-        expoPushToken: tokenResponse.data,
-        timezone: getDeviceTimezone(),
-      });
-
-      registeredUserIdRef.current = user.id;
     };
+    void registerIfAllowed();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void registerIfAllowed();
+    });
+    return () => subscription.remove();
+  }, [isAuthenticated, register]);
+}
 
-    void register();
-  }, [isSignedIn, user, isLoading, isAuthenticated, registerPushToken]);
+/** Asks for permission in the context of groups, then registers this device. */
+export function useEnableGroupNotifications() {
+  const register = useRegisterPushToken();
+
+  return useCallback(async (options?: { isUserRequest?: boolean }) => {
+    try {
+      if (await requestNotificationPermission('groups', options)) await register();
+    } catch (error) {
+      console.warn('Failed to enable group notifications:', error);
+    }
+  }, [register]);
 }

@@ -38,6 +38,8 @@ function GoogleMark({ size = 18 }: { size?: number }) {
   );
 }
 
+const RESEND_WAIT_MS = 30_000;
+
 export default function SignInScreen() {
   const { signIn, setActive, isLoaded } = useSignIn();
   const { signUp, isLoaded: isSignUpLoaded } = useSignUp();
@@ -46,7 +48,10 @@ export default function SignInScreen() {
   const [emailCode, setEmailCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [otpMode, setOtpMode] = useState<"signIn" | "signUp" | null>(null);
-  const [codeRequested, setCodeRequested] = useState(false);
+  const codeRequested = otpMode !== null;
+  const [resendAvailableAt, setResendAvailableAt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const resendWaitSec = Math.max(0, Math.ceil((resendAvailableAt - now) / 1000));
   const normalizedEmail = emailAddress.trim().toLowerCase();
   const isCodeReady = emailCode.trim().length > 0;
   const clerkPublishableKey =
@@ -61,34 +66,37 @@ export default function SignInScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    setNow(Date.now());
+    if (resendAvailableAt <= Date.now()) return;
+    const interval = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= resendAvailableAt) clearInterval(interval);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [resendAvailableAt]);
+
   const showAuthUnavailableAlert = () => {
+    if (!hasClerkKey) console.warn("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY is missing from this build.");
     Alert.alert(
       "Sign in unavailable",
       hasClerkKey
-        ? "Authentication is still loading. Force quit the app and try again."
-        : "This build is missing the Clerk publishable key. Add it to EAS environment variables and rebuild.",
+        ? "Still connecting. Check your internet connection and try again."
+        : "Sign in isn’t available in this version of the app. Please update and try again.",
     );
   };
 
-  const showGoogleIncompleteAlert = (details: {
-    resultType?: string;
-    signInStatus?: string | null;
-    signUpStatus?: string | null;
-  }) => {
-    const statusDetails = [
-      details.resultType ? `OAuth result: ${details.resultType}` : null,
-      details.signInStatus ? `Sign in status: ${details.signInStatus}` : null,
-      details.signUpStatus ? `Sign up status: ${details.signUpStatus}` : null,
-    ].filter(Boolean);
-
+  const showGoogleFailedAlert = () => {
     Alert.alert(
-      "Google sign in incomplete",
-      [
-        "Google returned to the app, but Clerk did not create a session.",
-        ...statusDetails,
-        "Check the live Clerk OAuth settings and allowed redirect URL.",
-      ].join("\n"),
+      "Couldn’t sign in with Google",
+      "Please try again, or use your email instead.",
     );
+  };
+
+  const onCodeSent = (mode: "signIn" | "signUp") => {
+    setOtpMode(mode);
+    setEmailCode("");
+    setResendAvailableAt(Date.now() + RESEND_WAIT_MS);
   };
 
   const onRequestCodePress = async () => {
@@ -103,6 +111,11 @@ export default function SignInScreen() {
 
     setLoading(true);
     try {
+      if (otpMode === "signUp") {
+        await signUp.prepareEmailAddressVerification({ strategy: "email_code" });
+        onCodeSent("signUp");
+        return;
+      }
       const signInAttempt = await signIn.create({
         strategy: "email_code",
         identifier: normalizedEmail,
@@ -127,25 +140,23 @@ export default function SignInScreen() {
           strategy: "email_code",
           emailAddressId,
         });
-        setOtpMode("signIn");
-        setCodeRequested(true);
+        onCodeSent("signIn");
       }
     } catch (err: any) {
       try {
-        if (!signUp) {
+        const isNewEmail = err?.errors?.[0]?.code === "form_identifier_not_found";
+        if (!signUp || !isNewEmail) {
           throw err;
         }
         await signUp.create({ emailAddress: normalizedEmail });
         await signUp.prepareEmailAddressVerification({
           strategy: "email_code",
         });
-        setOtpMode("signUp");
-        setCodeRequested(true);
+        onCodeSent("signUp");
       } catch (signUpErr: any) {
         Alert.alert(
           "Error",
           signUpErr?.errors?.[0]?.message ||
-            err?.errors?.[0]?.message ||
             "Failed to send code",
         );
       }
@@ -235,28 +246,19 @@ export default function SignInScreen() {
         await setOAuthActive?.({ session: createdSessionId });
         router.replace("/(tabs)");
       } else {
-        if (!authSessionResult) {
-          showAuthUnavailableAlert();
-        } else if (authSessionResult.type === "cancel") {
-          Alert.alert("Sign in canceled", "Google sign in was canceled.");
-        } else if (authSessionResult.type === "dismiss") {
-          Alert.alert("Sign in dismissed", "Google sign in was dismissed before it completed.");
-        } else {
-          showGoogleIncompleteAlert({
-            resultType: authSessionResult.type,
-            signInStatus: oauthSignIn?.status,
-            signUpStatus: oauthSignUp?.status,
-          });
-        }
+        const wasCancelled =
+          authSessionResult?.type === "cancel" || authSessionResult?.type === "dismiss";
+        if (wasCancelled) return;
+        console.warn("Google sign in created no session", {
+          result: authSessionResult?.type,
+          signIn: oauthSignIn?.status,
+          signUp: oauthSignUp?.status,
+        });
+        showGoogleFailedAlert();
       }
     } catch (err: any) {
-      Alert.alert(
-        "Error",
-        err?.errors?.[0]?.longMessage ||
-          err?.errors?.[0]?.message ||
-          err?.message ||
-          "Failed to sign in with Google",
-      );
+      console.warn("Google sign in failed", err);
+      showGoogleFailedAlert();
     } finally {
       setLoading(false);
     }
@@ -309,7 +311,6 @@ export default function SignInScreen() {
                 value={emailAddress}
                 onChangeText={(value) => {
                   setEmailAddress(value);
-                  setCodeRequested(false);
                   setOtpMode(null);
                   setEmailCode("");
                 }}
@@ -380,6 +381,19 @@ export default function SignInScreen() {
                     : "Send Verification Code"}
               </Text>
             </Button>
+
+            {codeRequested && (
+              <Button
+                variant="link"
+                size="sm"
+                onPress={onRequestCodePress}
+                isDisabled={loading || resendWaitSec > 0}
+              >
+                <Text size="sm" color="$textLight200" sx={{ _dark: { color: "$textDark200" } }}>
+                  {resendWaitSec > 0 ? `Resend code in ${resendWaitSec}s` : "Resend Code"}
+                </Text>
+              </Button>
+            )}
 
             <VStack space="md" alignItems="center">
               <Text

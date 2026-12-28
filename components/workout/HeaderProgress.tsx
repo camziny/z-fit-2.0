@@ -2,7 +2,7 @@ import { Colors } from '@/constants/Colors';
 import { useThemeMode } from '@/hooks/useThemeMode';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Box, Button, HStack, Text, VStack } from '@gluestack-ui/themed';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { TouchableOpacity } from 'react-native';
 import Animated, {
     type SharedValue,
@@ -27,9 +27,24 @@ type Props = {
   currentSetIndex: number;
   restEnabled: boolean;
   onToggleRest: (enabled: boolean) => void;
-  restRemainingSec: number | null;
+  isRestVisible: boolean;
+  restEndsAt: number | null;
   onSkipRest: () => void;
 };
+
+/** Ticks on its own, so the rest of the workout screen doesn't render every second. */
+function RestSeconds({ restEndsAt }: { restEndsAt: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (restEndsAt === null) return;
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [restEndsAt]);
+
+  return restEndsAt === null ? 0 : Math.max(0, Math.ceil((restEndsAt - now) / 1000));
+}
 
 export default function HeaderProgress({ 
   completedSets, 
@@ -42,7 +57,8 @@ export default function HeaderProgress({
   currentSetIndex,
   restEnabled,
   onToggleRest,
-  restRemainingSec,
+  isRestVisible,
+  restEndsAt,
   onSkipRest
 }: Props) {
   const { effectiveColorScheme } = useThemeMode();
@@ -94,8 +110,13 @@ export default function HeaderProgress({
           {completedSets} of {totalSets} sets completed
         </Text>
         <HStack space="xs">
-          <TouchableOpacity onPress={() => onToggleRest(!restEnabled)}>
-            <Box
+          <TouchableOpacity
+            onPress={() => onToggleRest(!restEnabled)}
+            accessibilityRole="switch"
+            accessibilityLabel="Rest timer"
+            accessibilityState={{ checked: restEnabled }}
+          >
+            <HStack
               bg={restEnabled ? '$primary0' : '$backgroundLight0'}
               borderColor={restEnabled ? '$primary0' : '$borderLight0'}
               sx={{ _dark: { 
@@ -104,19 +125,32 @@ export default function HeaderProgress({
               }}} 
               borderRadius={8}
               borderWidth={1}
-              w={36}
+              px={10}
               h={36}
+              space="xs"
               justifyContent="center"
               alignItems="center"
             >
               <Ionicons 
                 name="time" 
                 size={18} 
-                color={restEnabled ? '#FFFFFF' : Colors[effectiveColorScheme ?? 'light'].icon}
+                color={Colors[effectiveColorScheme ?? 'light'][restEnabled ? 'background' : 'icon']}
               />
-            </Box>
+              <Text
+                size="xs"
+                fontWeight="$medium"
+                color={restEnabled ? '$backgroundLight0' : '$textLight0'}
+                sx={{ _dark: { color: restEnabled ? '$backgroundDark0' : '$textDark0' } }}
+              >
+                Rest {restEnabled ? 'On' : 'Off'}
+              </Text>
+            </HStack>
           </TouchableOpacity>
-          <TouchableOpacity onPress={onOpenRoadmap}>
+          <TouchableOpacity
+            onPress={onOpenRoadmap}
+            accessibilityRole="button"
+            accessibilityLabel="Workout overview"
+          >
             <Box
               bg="$backgroundLight0" 
               sx={{ _dark: { bg: '$backgroundDark0', borderColor: '$borderDark0' } }} 
@@ -249,7 +283,7 @@ export default function HeaderProgress({
         </Animated.View>
       </Box>
 
-      {restRemainingSec !== null && (
+      {isRestVisible && (
         <Box
           bg="$backgroundLight50"
           borderRadius={16}
@@ -275,7 +309,7 @@ export default function HeaderProgress({
                   color="$backgroundLight0"
                   sx={{ _dark: { color: '$backgroundDark0' } }}
                 >
-                  {restRemainingSec}
+                  <RestSeconds restEndsAt={restEndsAt} />
                 </Text>
               </Box>
               <VStack space="xs">

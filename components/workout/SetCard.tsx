@@ -1,5 +1,7 @@
 import type { WorkoutExercise, WorkoutSet } from '@/types/workout';
+import { formatLoad } from '@/utils/weights';
 import { Box, HStack, Pressable, Text, VStack } from '@gluestack-ui/themed';
+import type { ReactNode } from 'react';
 
 export interface SetCardProps {
   currentExercise: WorkoutExercise;
@@ -8,11 +10,62 @@ export interface SetCardProps {
   formatWeight: (value: number) => string;
   convertWeight: (value: number, fromUnit: 'kg' | 'lbs', toUnit: 'kg' | 'lbs') => number;
   weightUnit: 'kg' | 'lbs';
-  onWeightAdjust?: (delta: number) => Promise<void>;
+  onRepsAdjust: (delta: number) => void;
+  onWeightAdjust?: (delta: number) => void;
 }
 
-export default function SetCard({ currentExercise, currentSet, currentSetIndex, formatWeight, convertWeight, weightUnit, onWeightAdjust }: SetCardProps) {
+function Stepper({ label, onAdjust, children }: { label: string; onAdjust: (delta: number) => void; children: ReactNode }) {
+  const renderButton = (symbol: string, delta: number, action: string) => (
+    <Pressable onPress={() => onAdjust(delta)} accessibilityRole="button" accessibilityLabel={`${action} ${label}`}>
+      <Box
+        borderWidth={1}
+        borderColor="$borderLight0"
+        sx={{
+          _dark: { borderColor: '$borderDark0' },
+          _pressed: { bg: '$backgroundLight100', _dark: { bg: '$backgroundDark100' } },
+        }}
+        borderRadius={12}
+        w={44}
+        h={44}
+        justifyContent="center"
+        alignItems="center"
+      >
+        <Text fontSize={24} color="$textLight0" sx={{ _dark: { color: '$textDark0' } }} fontWeight="$bold" lineHeight={24}>
+          {symbol}
+        </Text>
+      </Box>
+    </Pressable>
+  );
+
+  return (
+    <HStack alignItems="center" space="md" justifyContent="center">
+      {renderButton('−', -1, 'Decrease')}
+      <Box minWidth={100} alignItems="center">
+        {children}
+      </Box>
+      {renderButton('+', 1, 'Increase')}
+    </HStack>
+  );
+}
+
+export default function SetCard({ currentExercise, currentSet, currentSetIndex, formatWeight, convertWeight, weightUnit, onRepsAdjust, onWeightAdjust }: SetCardProps) {
   const hasWeight = currentSet?.weight !== undefined;
+  const reps = currentSet?.completedReps ?? currentSet?.reps;
+  const weightText = (
+    <Text
+      size="xl"
+      fontWeight="$semibold"
+      color="$textLight0"
+      sx={{ _dark: { color: '$textDark0' } }}
+      textAlign="center"
+    >
+      {formatLoad(
+        convertWeight(currentSet?.completedWeight ?? currentSet?.weight ?? 0, 'kg', weightUnit),
+        weightUnit,
+        currentExercise?.loadingMode,
+      )}
+    </Text>
+  );
 
   return (
     <VStack alignItems="center" space="lg">
@@ -43,14 +96,16 @@ export default function SetCard({ currentExercise, currentSet, currentSetIndex, 
               Set {currentSetIndex + 1} of {currentExercise?.sets.length}
             </Text>
           </Box>
-          <Text
-            size="5xl"
-            fontWeight="$bold"
-            color="$primary0"
-            sx={{ _dark: { color: '$textDark0' } }}
-          >
-            {currentSet?.reps}
-          </Text>
+          <Stepper label="reps" onAdjust={onRepsAdjust}>
+            <Text
+              size="5xl"
+              fontWeight="$bold"
+              color="$primary0"
+              sx={{ _dark: { color: '$textDark0' } }}
+            >
+              {reps}
+            </Text>
+          </Stepper>
           <Text
             size="sm"
             color="$textLight200"
@@ -58,110 +113,14 @@ export default function SetCard({ currentExercise, currentSet, currentSetIndex, 
             textTransform="uppercase"
             letterSpacing={1}
           >
-            Reps
+            {reps === currentSet?.reps ? 'Reps' : `Reps · Target ${currentSet?.reps}`}
           </Text>
         </VStack>
       </Box>
 
       <VStack alignItems="center" space="xs">
         {hasWeight ? (
-          onWeightAdjust ? (
-            <HStack alignItems="center" space="md" justifyContent="center">
-              <Pressable onPress={() => onWeightAdjust(-1)}>
-                <Box
-                  borderWidth={1}
-                  borderColor="$borderLight0"
-                  sx={{ 
-                    _dark: { borderColor: '$borderDark0' },
-                    _pressed: { 
-                      bg: '$backgroundLight100',
-                      _dark: { bg: '$backgroundDark100' }
-                    }
-                  }}
-                  borderRadius={12}
-                  w={44}
-                  h={44}
-                  justifyContent="center"
-                  alignItems="center"
-                >
-                  <Text 
-                    fontSize={24} 
-                    color="$textLight0" 
-                    sx={{ _dark: { color: '$textDark0' } }} 
-                    fontWeight="$bold"
-                    lineHeight={24}
-                  >
-                    −
-                  </Text>
-                </Box>
-              </Pressable>
-              <Box minWidth={100} alignItems="center">
-                <Text
-                  size="xl"
-                  fontWeight="$semibold"
-                  color="$textLight0"
-                  sx={{ _dark: { color: '$textDark0' } }}
-                  textAlign="center"
-                >
-                  {(() => {
-                    const isPair = currentExercise?.loadingMode === 'pair';
-                    const converted = convertWeight(currentSet.weight || 0, 'kg', weightUnit);
-                    if (isPair) {
-                      const per = converted / 2;
-                      return `${formatWeight(per)} each`;
-                    }
-                    return formatWeight(converted);
-                  })()}
-                </Text>
-              </Box>
-              <Pressable onPress={() => onWeightAdjust(1)}>
-                <Box
-                  borderWidth={1}
-                  borderColor="$borderLight0"
-                  sx={{ 
-                    _dark: { borderColor: '$borderDark0' },
-                    _pressed: { 
-                      bg: '$backgroundLight100',
-                      _dark: { bg: '$backgroundDark100' }
-                    }
-                  }}
-                  borderRadius={12}
-                  w={44}
-                  h={44}
-                  justifyContent="center"
-                  alignItems="center"
-                >
-                  <Text 
-                    fontSize={24} 
-                    color="$textLight0" 
-                    sx={{ _dark: { color: '$textDark0' } }} 
-                    fontWeight="$bold"
-                    lineHeight={24}
-                  >
-                    +
-                  </Text>
-                </Box>
-              </Pressable>
-            </HStack>
-          ) : (
-            <Text
-              size="xl"
-              fontWeight="$semibold"
-              color="$textLight0"
-              sx={{ _dark: { color: '$textDark0' } }}
-              textAlign="center"
-            >
-              {(() => {
-                const isPair = currentExercise?.loadingMode === 'pair';
-                const converted = convertWeight(currentSet.weight || 0, 'kg', weightUnit);
-                if (isPair) {
-                  const per = converted / 2;
-                  return `${formatWeight(per)} each`;
-                }
-                return formatWeight(converted);
-              })()}
-            </Text>
-          )
+          onWeightAdjust ? <Stepper label="weight" onAdjust={onWeightAdjust}>{weightText}</Stepper> : weightText
         ) : (
           <Text
             size="lg"

@@ -21,4 +21,7 @@ export function formatWeight(value: number, unit: WeightUnit) {
   return `${rounded} ${unit}`;
 }
 
-
+/** A load in the display unit. Pairs are stored as a total but lifted one per hand. */
+export function formatLoad(value: number, unit: WeightUnit, loadingMode?: string) {
+  return loadingMode === 'pair' ? `${formatWeight(value / 2, unit)} each` : formatWeight(value, unit);
+}

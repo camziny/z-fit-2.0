@@ -1,13 +1,14 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
-import { mutation, query } from './_generated/server';
+import type { Doc, Id } from './_generated/dataModel';
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { getCurrentUser } from './lib/auth';
-import { computeNextPlannedWeight } from '../utils/workoutProgression';
+import { computeNextPlannedWeight, findLastCompletedSet } from '../utils/workoutProgression';
 const RECENT_SESSION_LIMIT = 25;
 const SETUP_RECENT_SESSION_LIMIT = 8;
 
-async function resolveUserId(ctx: any, provided?: string) {
-  if (provided) return provided;
+// The account always comes from the sign-in token. A user ID sent by the client could be anyone's.
+async function resolveUserId(ctx: any) {
   const identity = await ctx.auth.getUserIdentity?.();
   if (!identity?.subject) return undefined;
   const existing = await ctx.db
@@ -24,8 +25,7 @@ async function resolveUserId(ctx: any, provided?: string) {
   return newId;
 }
 
-async function resolveExistingUserId(ctx: any, provided?: string) {
-  if (provided) return provided;
+async function resolveExistingUserId(ctx: any) {
   const identity = await ctx.auth.getUserIdentity?.();
   if (!identity?.subject) return undefined;
   const existing = await ctx.db
@@ -76,15 +76,14 @@ async function getRecentSessions(ctx: any, userId?: any, anonKey?: string, limit
 
 export const recordAssessment = mutation({
   args: {
-    userId: v.optional(v.id('users')),
     anonKey: v.optional(v.string()),
     exerciseId: v.id('exercises'),
     type: v.union(v.literal('1rm'), v.literal('working')),
     value: v.number(),
     unit: v.union(v.literal('kg'), v.literal('lbs')),
   },
-  handler: async (ctx, { userId, anonKey, exerciseId, type, value, unit }) => {
-    const resolvedUserForAssessment = userId ?? (await resolveUserId(ctx as any));
+  handler: async (ctx, { anonKey, exerciseId, type, value, unit }) => {
+    const resolvedUserForAssessment = await resolveUserId(ctx);
     await ctx.db.insert('assessments', {
       userId: resolvedUserForAssessment,
       anonKey,
@@ -99,13 +98,10 @@ export const recordAssessment = mutation({
 });
 
 export const getLatestAssessments = query({
-  args: { userId: v.optional(v.id('users')), anonKey: v.optional(v.string()), exerciseIds: v.array(v.id('exercises')) },
-  handler: async (ctx, { userId, anonKey, exerciseIds }) => {
+  args: { anonKey: v.optional(v.string()), exerciseIds: v.array(v.id('exercises')) },
+  handler: async (ctx, { anonKey, exerciseIds }) => {
     const result: Record<string, any> = {};
-    let effectiveUserId = userId;
-    if (!effectiveUserId && !anonKey) {
-      effectiveUserId = await resolveUserId(ctx as any);
-    }
+    const effectiveUserId = anonKey ? undefined : await resolveExistingUserId(ctx);
     for (const exId of exerciseIds) {
       const latest = await getLatestAssessment(ctx as any, exId, effectiveUserId, anonKey);
       if (latest) {
@@ -115,20 +111,27 @@ export const getLatestAssessments = query({
     return result;
   },
 });
+
+/** Guest workouts have no account to check. Only the device that started one is ever given its ID. */
+async function canAccessSession(ctx: QueryCtx, session: Doc<'sessions'>) {
+  return session.userId === undefined || session.userId === (await resolveExistingUserId(ctx));
+}
+
 export const getSession = query({
   args: { sessionId: v.id('sessions') },
   handler: async (ctx, { sessionId }) => {
-    return await ctx.db.get(sessionId);
+    const session = await ctx.db.get(sessionId);
+    if (!session || !(await canAccessSession(ctx, session))) return null;
+    // The guest key can claim a guest's workouts, so it never leaves the server.
+    const { anonKey: _anonKey, ...visible } = session;
+    return visible;
   },
 });
 
 export const getLatestActiveSession = query({
-  args: { userId: v.optional(v.id('users')), anonKey: v.optional(v.string()) },
-  handler: async (ctx, { userId, anonKey }) => {
-    let effectiveUserId = userId;
-    if (!effectiveUserId && !anonKey) {
-      effectiveUserId = await resolveUserId(ctx as any);
-    }
+  args: { anonKey: v.optional(v.string()) },
+  handler: async (ctx, { anonKey }) => {
+    const effectiveUserId = anonKey ? undefined : await resolveExistingUserId(ctx);
     const sessions: any[] = [];
     if (effectiveUserId) {
       const userSession = await ctx.db
@@ -154,12 +157,11 @@ export const getLatestActiveSession = query({
 export const startFromTemplate = mutation({
   args: { 
     templateId: v.id('templates'), 
-    userId: v.optional(v.id('users')), 
     anonKey: v.optional(v.string()),
     plannedWeights: v.optional(v.record(v.string(), v.union(v.number(), v.array(v.number()))))
   },
-  handler: async (ctx, { templateId, userId, anonKey, plannedWeights = {} }) => {
-    const resolvedUserId = await resolveUserId(ctx, userId as any);
+  handler: async (ctx, { templateId, anonKey, plannedWeights = {} }) => {
+    const resolvedUserId = await resolveUserId(ctx);
     const template = await ctx.db.get(templateId);
     if (!template) throw new Error('Template not found');
     const now = Date.now();
@@ -211,11 +213,20 @@ export const startFromTemplate = mutation({
   },
 });
 
+// The app queues the mutations from here to completeSession and retries until they succeed.
+// They ignore a deleted or finished session, because an error would block everything queued behind it.
+async function loadEditableSession(ctx: MutationCtx, sessionId: Id<'sessions'>) {
+  const session = await ctx.db.get(sessionId);
+  if (!session) return null;
+  if (!(await canAccessSession(ctx, session))) throw new Error('Unauthorized');
+  return session.status === 'active' ? session : null;
+}
+
 export const markSetDone = mutation({
   args: { sessionId: v.id('sessions'), exerciseIndex: v.number(), setIndex: v.number(), reps: v.optional(v.number()), weight: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const s = await ctx.db.get(args.sessionId);
-    if (!s) throw new Error('Session not found');
+    const s = await loadEditableSession(ctx, args.sessionId);
+    if (!s) return true;
     const ex = s.exercises[args.exerciseIndex];
     if (!ex) throw new Error('Exercise not found');
     const st = ex.sets[args.setIndex];
@@ -225,8 +236,53 @@ export const markSetDone = mutation({
     st.completedAt = Date.now();
     if (args.reps !== undefined) st.completedReps = args.reps;
     if (args.weight !== undefined) st.completedWeight = args.weight;
+    // An effort rating describes the sets done so far, so changing them means asking again.
+    delete ex.rir;
     await ctx.db.patch(args.sessionId, { exercises: s.exercises });
     return true;
+  },
+});
+
+async function loadSet(
+  ctx: MutationCtx,
+  { sessionId, exerciseIndex, setIndex }: { sessionId: Id<'sessions'>; exerciseIndex: number; setIndex: number }
+) {
+  const session = await loadEditableSession(ctx, sessionId);
+  if (!session) return null;
+  const exercise = session.exercises[exerciseIndex];
+  const set = exercise?.sets[setIndex];
+  if (!set) throw new Error('Set not found');
+  return { session, exercise, set };
+}
+
+export const undoSet = mutation({
+  args: { sessionId: v.id('sessions'), exerciseIndex: v.number(), setIndex: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const loaded = await loadSet(ctx, args);
+    if (!loaded) return null;
+    const { session, exercise, set } = loaded;
+    if (set.done) delete exercise.rir;
+    set.done = false;
+    delete set.completedAt;
+    delete set.completedWeight;
+    await ctx.db.patch(session._id, { exercises: session.exercises });
+    return null;
+  },
+});
+
+export const updateSetReps = mutation({
+  args: { sessionId: v.id('sessions'), exerciseIndex: v.number(), setIndex: v.number(), reps: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { reps, ...target }) => {
+    if (!Number.isInteger(reps) || reps < 1) throw new Error('Reps must be a positive whole number');
+    const loaded = await loadSet(ctx, target);
+    if (!loaded) return null;
+    const { session, exercise, set } = loaded;
+    if (set.done) delete exercise.rir;
+    set.completedReps = reps;
+    await ctx.db.patch(session._id, { exercises: session.exercises });
+    return null;
   },
 });
 
@@ -238,8 +294,8 @@ export const updatePlannedWeight = mutation({
     weightKg: v.number(),
   },
   handler: async (ctx, { sessionId, exerciseIndex, fromSetIndex, weightKg }) => {
-    const s = await ctx.db.get(sessionId);
-    if (!s) throw new Error('Session not found');
+    const s = await loadEditableSession(ctx, sessionId);
+    if (!s) return true;
     const ex = s.exercises[exerciseIndex];
     if (!ex) throw new Error('Exercise not found');
     const start = fromSetIndex ?? 0;
@@ -254,21 +310,19 @@ export const updatePlannedWeight = mutation({
 });
 
 export const recordExerciseRIR = mutation({
-  args: { sessionId: v.id('sessions'), exerciseIndex: v.number(), rir: v.number(), userId: v.optional(v.id('users')) },
-  handler: async (ctx, { sessionId, exerciseIndex, rir, userId }) => {
-    const s = await ctx.db.get(sessionId);
-    if (!s) throw new Error('Session not found');
+  args: { sessionId: v.id('sessions'), exerciseIndex: v.number(), rir: v.number() },
+  handler: async (ctx, { sessionId, exerciseIndex, rir }) => {
+    const s = await loadEditableSession(ctx, sessionId);
+    if (!s) return true;
     const ex = s.exercises[exerciseIndex];
     if (!ex) throw new Error('Exercise not found');
     ex.rir = rir;
 
-    // Determine lastCompletedWeightKg from the last working set with completedWeight or fallback to last set weight
-    const completed = [...ex.sets].reverse().find(st => st.completedWeight !== undefined || st.weight !== undefined);
-    const lastCompletedWeightKg = (completed?.completedWeight ?? completed?.weight) ?? undefined;
+    const lastSet = findLastCompletedSet(ex.sets);
 
     // Ensure session has userId if available via identity
     if (!s.userId) {
-      const newUserId = await resolveUserId(ctx, userId as any);
+      const newUserId = await resolveUserId(ctx);
       if (newUserId) s.userId = newUserId as any;
     }
     await ctx.db.patch(sessionId, {
@@ -277,8 +331,8 @@ export const recordExerciseRIR = mutation({
     });
 
     // Update progression profile
-    const resolvedUserId = (userId as any) ?? s.userId ?? undefined;
-    if (lastCompletedWeightKg !== undefined && resolvedUserId) {
+    const resolvedUserId = s.userId;
+    if (lastSet && resolvedUserId) {
       // Upsert by userId/exerciseId (avoid cross-user pooling)
       const profileQuery = ctx.db
         .query('progressionProfiles')
@@ -286,13 +340,14 @@ export const recordExerciseRIR = mutation({
       const existing = await profileQuery.first();
       const now = Date.now();
       const exerciseMeta = (await ctx.db.get(ex.exerciseId)) as any;
-      const nextPlannedWeightKg = computeNextPlannedWeight(lastCompletedWeightKg, rir, {
+      const nextPlannedWeightKg = computeNextPlannedWeight(lastSet.weightKg, rir, {
         loadingMode: exerciseMeta?.loadingMode ?? ex.loadingMode,
         roundingIncrementKg: exerciseMeta?.roundingIncrementKg,
       });
       if (existing) {
         await ctx.db.patch(existing._id, {
-          lastCompletedWeightKg,
+          lastCompletedWeightKg: lastSet.weightKg,
+          lastCompletedReps: lastSet.reps,
           lastRIR: rir,
           nextPlannedWeightKg,
           lastUpdatedAt: now,
@@ -302,7 +357,8 @@ export const recordExerciseRIR = mutation({
           userId: resolvedUserId,
           exerciseId: ex.exerciseId,
           categoryKey: undefined,
-          lastCompletedWeightKg,
+          lastCompletedWeightKg: lastSet.weightKg,
+          lastCompletedReps: lastSet.reps,
           lastRIR: rir,
           nextPlannedWeightKg,
           lastUpdatedAt: now,
@@ -318,11 +374,10 @@ export const completeSession = mutation({
   args: { sessionId: v.id('sessions') },
   returns: v.boolean(),
   handler: async (ctx, { sessionId }) => {
-    const s = await ctx.db.get(sessionId);
-    if (!s) throw new Error('Session not found');
-    if (s.status === 'completed') return true;
-    const allSetsDone = s.exercises.every((ex: any) => ex.sets.every((set: any) => set.done));
-    if (!allSetsDone) throw new Error('Cannot complete workout until all sets are saved');
+    const s = await loadEditableSession(ctx, sessionId);
+    if (!s) return true;
+    const hasDoneSet = s.exercises.some((ex) => ex.sets.some((set) => set.done));
+    if (!hasDoneSet) throw new Error('Cannot complete a workout with no finished sets');
     const completedAt = Date.now();
     await ctx.db.patch(sessionId, {
       status: 'completed',
@@ -346,7 +401,7 @@ export const cancelSession = mutation({
     const s = await ctx.db.get(sessionId);
     if (!s) return true;
     if (s.status !== 'active') return true;
-    const identityUserId = await resolveExistingUserId(ctx as any);
+    const identityUserId = await resolveExistingUserId(ctx);
     const ownsUserSession = s.userId !== undefined && identityUserId !== undefined && String(s.userId) === String(identityUserId);
     const ownsAnonSession = s.anonKey !== undefined && anonKey !== undefined && s.anonKey === anonKey;
     if (!ownsUserSession && !ownsAnonSession) throw new Error('Unauthorized');
@@ -373,10 +428,10 @@ export const historyForUser = query({
 
 
 export const getProgressionsForExercises = query({
-  args: { userId: v.optional(v.id('users')), exerciseIds: v.array(v.id('exercises')) },
-  handler: async (ctx, { userId, exerciseIds }) => {
+  args: { exerciseIds: v.array(v.id('exercises')) },
+  handler: async (ctx, { exerciseIds }) => {
     const result: Record<string, any> = {};
-    const effectiveUserId = userId ?? (await resolveUserId(ctx as any));
+    const effectiveUserId = await resolveExistingUserId(ctx);
     if (!effectiveUserId) return result;
     for (const exId of exerciseIds) {
       const prof = await ctx.db
@@ -411,15 +466,14 @@ export const getSetupBaseData = query({
 export const getSetupData = query({
   args: {
     templateId: v.id('templates'),
-    userId: v.optional(v.id('users')),
     anonKey: v.optional(v.string()),
   },
-  handler: async (ctx, { templateId, userId, anonKey }) => {
+  handler: async (ctx, { templateId, anonKey }) => {
     const template = await ctx.db.get(templateId);
     if (!template) return null;
 
     const exerciseIds = Array.from(new Set<any>(template.items.map((item: any) => item.exerciseId)));
-    const effectiveUserId = await resolveExistingUserId(ctx as any, userId as any);
+    const effectiveUserId = await resolveExistingUserId(ctx);
     const progressions: Record<string, any> = {};
     const latestCompleted: Record<string, number> = {};
     const latestAssessments: Record<string, any> = {};
@@ -440,51 +494,44 @@ export const getSetupData = query({
       }
     }
 
-    const assessments = await Promise.all(exerciseIds.map(async (exId: any) => ({
-      exId,
-      latest: await getLatestAssessment(ctx as any, exId, effectiveUserId, anonKey),
-    })));
+    const [assessments, sessions] = await Promise.all([
+      Promise.all(exerciseIds.map(async (exId: any) => ({
+        exId,
+        latest: await getLatestAssessment(ctx as any, exId, effectiveUserId, anonKey),
+      }))),
+      getRecentSessions(ctx as any, effectiveUserId, anonKey, SETUP_RECENT_SESSION_LIMIT),
+    ]);
     for (const { exId, latest } of assessments) {
       if (latest) latestAssessments[exId] = latest;
     }
 
-    const missingLatest = exerciseIds.some(
-      (exId: any) => latestCompleted[exId] === undefined && latestAssessments[exId] === undefined
-    );
-    const sessions = missingLatest
-      ? await getRecentSessions(ctx as any, effectiveUserId, anonKey, SETUP_RECENT_SESSION_LIMIT)
-      : [];
-
+    const latestCompletedSets: Record<string, { weightKg: number; reps: number; completedAt: number }> = {};
     for (const exId of exerciseIds) {
-      if (latestCompleted[exId] !== undefined) continue;
-      if (latestAssessments[exId] !== undefined) continue;
       for (const session of sessions) {
-        const exercise = session.exercises?.find((ex: any) => ex.exerciseId === exId);
-        if (!exercise) continue;
-        const completedSet = [...exercise.sets]
-          .reverse()
-          .find((set: any) => set.completedWeight !== undefined || set.weight !== undefined);
-        const value = completedSet?.completedWeight ?? completedSet?.weight;
-        if (value !== undefined) {
-          latestCompleted[exId] = value;
-          break;
-        }
+        const exercise = session.exercises.find((ex: any) => ex.exerciseId === exId);
+        const lastSet = exercise && findLastCompletedSet(exercise.sets);
+        if (!lastSet) continue;
+        latestCompletedSets[exId] = { ...lastSet, completedAt: lastSet.completedAt ?? session.startedAt };
+        latestCompleted[exId] ??= lastSet.weightKg;
+        break;
       }
     }
 
     return {
       progressions,
+      // Still read by app versions released before latestCompletedSets existed.
       latestCompleted,
+      latestCompletedSets,
       latestAssessments,
     };
   },
 });
 
 export const getLatestCompletedWeights = query({
-  args: { userId: v.optional(v.id('users')), anonKey: v.optional(v.string()), exerciseIds: v.array(v.id('exercises')) },
-  handler: async (ctx, { userId, anonKey, exerciseIds }) => {
+  args: { anonKey: v.optional(v.string()), exerciseIds: v.array(v.id('exercises')) },
+  handler: async (ctx, { anonKey, exerciseIds }) => {
     const result: Record<string, number> = {};
-    const effectiveUserId = userId ?? (await resolveUserId(ctx as any));
+    const effectiveUserId = await resolveExistingUserId(ctx);
 
     if (effectiveUserId) {
       for (const exId of exerciseIds) {
@@ -506,8 +553,7 @@ export const getLatestCompletedWeights = query({
       for (const s of sessions) {
         const ex = (s.exercises || []).find((e: any) => e.exerciseId === exId);
         if (!ex) continue;
-        const st = [...(ex.sets || [])].reverse().find((st: any) => st.completedWeight !== undefined || st.weight !== undefined);
-        const w = (st?.completedWeight ?? st?.weight) as number | undefined;
+        const w = findLastCompletedSet(ex.sets)?.weightKg;
         if (w !== undefined) {
           result[exId] = w;
           break;

@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPlannedWeightsInKg,
   capLightIsolationWeight,
+  convertEstimate,
   estimateOneRepMax,
   estimateWeightForReps,
   getDisplayIncrement,
   getReferenceStrengthMultiplier,
   isLightIsolationExercise,
   isMinimalLoadExercise,
+  oneRepMaxFromHistory,
   roundGymDisplayWeight,
 } from './workoutPlanning';
 import { convertWeight } from './weights';
@@ -216,3 +218,55 @@ describe('buildPlannedWeightsInKg', () => {
   });
 });
 
+
+describe('convertEstimate', () => {
+  it('lowers a 1RM to a working weight and back', () => {
+    expect(convertEstimate(200, '1rm', 'working')).toBeCloseTo(150);
+    expect(convertEstimate(150, 'working', '1rm')).toBeCloseTo(200);
+  });
+});
+
+describe('oneRepMaxFromHistory', () => {
+  const inKg = (value: number) => value;
+
+  it('uses the reps saved with a rating when the workout itself is too old to load', () => {
+    const progression = { nextPlannedWeightKg: 95, lastCompletedReps: 5, lastUpdatedAt: 2 };
+    const oneRepMax = oneRepMaxFromHistory({ progression }, inKg)!;
+    expect(estimateWeightForReps(oneRepMax, 5)).toBeCloseTo(95);
+  });
+
+  it('falls back to the last estimate instead of guessing the reps of an older rating', () => {
+    const progression = { nextPlannedWeightKg: 95, lastUpdatedAt: 2 };
+    const assessment = { value: 100, unit: 'kg', type: '1rm', createdAt: 1 } as const;
+    expect(oneRepMaxFromHistory({ progression }, inKg)).toBeUndefined();
+    expect(oneRepMaxFromHistory({ progression, assessment }, inKg)).toBe(100);
+  });
+  const assessment = { value: 100, unit: 'kg', type: '1rm', createdAt: 10 } as const;
+  const completedSet = { weightKg: 90, reps: 5, completedAt: 20 };
+
+  it('has no answer without history', () => {
+    expect(oneRepMaxFromHistory({}, inKg)).toBeUndefined();
+  });
+
+  it('prefers whichever of the estimate and the last workout is newer', () => {
+    expect(oneRepMaxFromHistory({ assessment, completedSet }, inKg)).toBeCloseTo(105);
+    expect(oneRepMaxFromHistory({ assessment: { ...assessment, createdAt: 30 }, completedSet }, inKg)).toBe(100);
+  });
+
+  it('repeats the same weight at the same reps instead of creeping upwards', () => {
+    const oneRepMax = oneRepMaxFromHistory({ completedSet }, inKg)!;
+    expect(estimateWeightForReps(oneRepMax, 5)).toBeCloseTo(90);
+  });
+
+  it('uses the progressed weight once the workout has an effort rating', () => {
+    const progression = { lastCompletedWeightKg: 90, nextPlannedWeightKg: 95, lastUpdatedAt: 21 };
+    const oneRepMax = oneRepMaxFromHistory({ assessment, completedSet, progression }, inKg)!;
+    expect(estimateWeightForReps(oneRepMax, 5)).toBeCloseTo(95);
+  });
+
+  it('ignores an effort rating from before the last workout', () => {
+    const progression = { lastCompletedWeightKg: 80, nextPlannedWeightKg: 85, lastUpdatedAt: 15 };
+    const oneRepMax = oneRepMaxFromHistory({ completedSet, progression }, inKg)!;
+    expect(estimateWeightForReps(oneRepMax, 5)).toBeCloseTo(90);
+  });
+});

@@ -30,12 +30,8 @@ export function useWorkoutLiveActivity() {
   const [notificationId, setNotificationId] = useState<string | null>(null);
 
   useEffect(() => {
-    // Request notification permissions on mount
-    const requestPermissions = async () => {
-      const { status } = await Notifications.requestPermissionsAsync();
-      if (status !== 'granted') {
-        console.warn('Notification permissions not granted');
-      }
+    // Permission is requested, with an explanation, when the first rest timer starts.
+    const registerCategories = async () => {
       // Base category (no Skip Rest)
       await Notifications.setNotificationCategoryAsync('workout', [
         {
@@ -79,7 +75,7 @@ export function useWorkoutLiveActivity() {
         },
       ]);
     };
-    requestPermissions();
+    registerCategories().catch((error) => console.warn('Failed to set up workout notification:', error));
   }, []);
 
   const dismissExistingWorkoutNotifications = useCallback(async () => {
